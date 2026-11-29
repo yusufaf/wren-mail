@@ -30,7 +30,7 @@ jobs:
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
-      - uses: yusufaf/release-credits@3ea580c12ecd9b99144ea42a08b0fe2fd7e1cba7 # v1.0.1
+      - uses: yusufaf/release-credits@27e28a3a6a58508de4bb8a387158f1673dbf0d55 # v1.0.2
         continue-on-error: true
         if: steps.rp.outputs.releases_created == 'true'
         with:
