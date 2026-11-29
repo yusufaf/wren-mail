@@ -30,6 +30,12 @@ jobs:
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+      - uses: yusufaf/release-credits@3ea580c12ecd9b99144ea42a08b0fe2fd7e1cba7 # v1.0.1
+        continue-on-error: true
+        if: steps.rp.outputs.releases_created == 'true'
+        with:
+          release-outputs: ${{ toJSON(steps.rp.outputs) }}
+          token: ${{ github.token }}
 
   apk:
     needs: release-please
