@@ -27,11 +27,13 @@ import dev.yusufaf.wren.account.AccountStore
 import dev.yusufaf.wren.data.MailRepository
 import dev.yusufaf.wren.mailkit.ConnectionFailure
 import dev.yusufaf.wren.mailkit.TrustExceptions
+import dev.yusufaf.wren.mailkit.cleanSearchQuery
 import dev.yusufaf.wren.mailkit.toConnectionFailure
 import dev.yusufaf.wren.ui.AccountSetupScreen
 import dev.yusufaf.wren.ui.InboxScreen
 import dev.yusufaf.wren.ui.InboxState
 import dev.yusufaf.wren.ui.MessageScreen
+import dev.yusufaf.wren.ui.SearchScreen
 import dev.yusufaf.wren.ui.TrustedCertificatesScreen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +115,9 @@ private data object InboxKey : NavKey
 
 @Serializable
 private data object SetupKey : NavKey
+
+@Serializable
+private data class SearchKey(val query: String) : NavKey
 
 @Serializable
 private data class MessageKey(val uid: String) : NavKey
@@ -202,6 +207,22 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
         }
     }
 
+    fun archive(uid: String) {
+        account?.let { current -> scope.launch { repository.archive(current, uid, UNDO_WINDOW_MS) } }
+    }
+
+    fun delete(uid: String) {
+        account?.let { current -> scope.launch { repository.delete(current, uid) } }
+    }
+
+    fun setFlagged(uid: String, flagged: Boolean) {
+        account?.let { current -> scope.launch { repository.setFlagged(current, uid, flagged) } }
+    }
+
+    fun setUnread(uid: String, unread: Boolean) {
+        account?.let { current -> scope.launch { repository.setUnread(current, uid, unread) } }
+    }
+
     AppScaffold(timeText = { TimeText() }) {
         NavDisplay(
             backStack = backStack,
@@ -213,26 +234,18 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
                         state = InboxState(envelopes, refreshing, refreshError, untrustedCertificate),
                         onRefresh = { refreshInbox(force = true) },
                         onOpenSettings = { backStack.add(SetupKey) },
+                        onSearch = { text ->
+                            cleanSearchQuery(text)?.let { query ->
+                                repository.clearSearch()
+                                backStack.add(SearchKey(query))
+                            }
+                        },
                         onOpenMessage = { uid -> backStack.add(MessageKey(uid)) },
-                        onArchive = { uid ->
-                            account?.let { current ->
-                                scope.launch { repository.archive(current, uid, UNDO_WINDOW_MS) }
-                            }
-                        },
+                        onArchive = ::archive,
                         onUndoArchive = { uid -> repository.undoArchive(uid) },
-                        onDelete = { uid ->
-                            account?.let { current -> scope.launch { repository.delete(current, uid) } }
-                        },
-                        onSetFlagged = { uid, flagged ->
-                            account?.let { current ->
-                                scope.launch { repository.setFlagged(current, uid, flagged) }
-                            }
-                        },
-                        onSetUnread = { uid, unread ->
-                            account?.let { current ->
-                                scope.launch { repository.setUnread(current, uid, unread) }
-                            }
-                        },
+                        onDelete = ::delete,
+                        onSetFlagged = ::setFlagged,
+                        onSetUnread = ::setUnread,
                         onTrustCertificate = { failure ->
                             scope.launch {
                                 try {
@@ -272,6 +285,26 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
                 }
                 entry<TrustedCertificatesKey> {
                     TrustedCertificatesScreen(trustExceptions)
+                }
+                entry<SearchKey> { key ->
+                    val current = account
+                    if (current != null) {
+                        SearchScreen(
+                            account = current,
+                            query = key.query,
+                            repository = repository,
+                            onChangeQuery = { query ->
+                                repository.clearSearch()
+                                backStack[backStack.lastIndex] = SearchKey(query)
+                            },
+                            onOpenMessage = { uid -> backStack.add(MessageKey(uid)) },
+                            onArchive = ::archive,
+                            onUndoArchive = { uid -> repository.undoArchive(uid) },
+                            onDelete = ::delete,
+                            onSetFlagged = ::setFlagged,
+                            onSetUnread = ::setUnread,
+                        )
+                    }
                 }
                 entry<MessageKey> { key ->
                     val current = account

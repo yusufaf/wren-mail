@@ -171,24 +171,3 @@ private fun TransformingLazyColumnItemScope.CertificateRow(
         }
     }
 }
-
-@Composable
-private fun TransformingLazyColumnItemScope.MessageCard(
-    text: String,
-    transformationSpec: TransformationSpec,
-) {
-    Card(
-        onClick = {},
-        modifier = Modifier
-            .fillMaxWidth()
-            .minimumVerticalContentPadding(CardDefaults.minimumVerticalListContentPadding)
-            .transformedHeight(this, transformationSpec),
-        transformation = SurfaceTransformation(transformationSpec),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}

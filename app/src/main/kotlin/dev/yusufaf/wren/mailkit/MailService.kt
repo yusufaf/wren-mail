@@ -6,6 +6,7 @@ import com.fsck.k9.mail.ServerSettings
 import com.fsck.k9.mail.ssl.TrustedSocketFactory
 import com.fsck.k9.mail.store.imap.ImapClientInfo
 import com.fsck.k9.mail.store.imap.ImapFolder
+import com.fsck.k9.mail.store.imap.ImapMessage
 import com.fsck.k9.mail.store.imap.ImapStore
 import com.fsck.k9.mail.store.imap.ImapStoreConfig
 import com.fsck.k9.mail.store.imap.ImapStoreFactory
@@ -47,6 +48,8 @@ interface MailOperations {
     suspend fun checkSettings(account: Account)
     suspend fun releaseConnections()
     suspend fun fetchInbox(account: Account, limit: Int = 50): List<Envelope>
+    /** Newest first. Matches [query] against subject, sender and recipients across the whole inbox. */
+    suspend fun searchInbox(account: Account, query: String, limit: Int = 50): List<Envelope>
     suspend fun fetchMessage(account: Account, uid: String): MessageDetail
     suspend fun setUnread(account: Account, uid: String, unread: Boolean)
     suspend fun setFlagged(account: Account, uid: String, flagged: Boolean)
@@ -118,23 +121,42 @@ class MailService(
             if (count == 0) return@withInbox emptyList()
 
             val messages = folder.getMessages(maxOf(1, count - limit + 1), count, null, null)
-            val profile = FetchProfile().apply {
-                add(FetchProfile.Item.ENVELOPE)
-                add(FetchProfile.Item.FLAGS)
-            }
-            folder.fetch(messages, profile, null, MAX_DOWNLOAD_SIZE)
+            fetchEnvelopes(folder, messages).asReversed()
+        }
+    }
 
-            val dateFormat = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-            messages.map { message ->
-                Envelope(
-                    uid = message.uid,
-                    sender = message.senderDisplayName(),
-                    subject = message.subject ?: "(no subject)",
-                    date = message.sentDate?.let(dateFormat::format) ?: "",
-                    unread = !message.isSet(Flag.SEEN),
-                    flagged = message.isSet(Flag.FLAGGED),
-                )
-            }.asReversed()
+    override suspend fun searchInbox(account: Account, query: String, limit: Int): List<Envelope> {
+        // A line break inside the quoted search string would end the IMAP command early.
+        val cleaned = cleanSearchQuery(query) ?: return emptyList()
+        return withInbox(account, OpenMode.READ_ONLY) { folder ->
+            // search() returns UIDs in descending order, so the first ones are the newest.
+            val matches = folder.search(
+                queryString = cleaned,
+                requiredFlags = null,
+                forbiddenFlags = setOf(Flag.DELETED),
+                performFullTextSearch = false,
+            ).take(limit)
+            if (matches.isEmpty()) emptyList() else fetchEnvelopes(folder, matches)
+        }
+    }
+
+    private fun fetchEnvelopes(folder: ImapFolder, messages: List<ImapMessage>): List<Envelope> {
+        val profile = FetchProfile().apply {
+            add(FetchProfile.Item.ENVELOPE)
+            add(FetchProfile.Item.FLAGS)
+        }
+        folder.fetch(messages, profile, null, MAX_DOWNLOAD_SIZE)
+
+        val dateFormat = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+        return messages.map { message ->
+            Envelope(
+                uid = message.uid,
+                sender = message.senderDisplayName(),
+                subject = message.subject ?: "(no subject)",
+                date = message.sentDate?.let(dateFormat::format) ?: "",
+                unread = !message.isSet(Flag.SEEN),
+                flagged = message.isSet(Flag.FLAGGED),
+            )
         }
     }
 

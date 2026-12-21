@@ -7,18 +7,26 @@ import dev.yusufaf.wren.mailkit.MessageDetail
 import dev.yusufaf.wren.mailkit.isConnectionLevel
 import dev.yusufaf.wren.mailkit.isLoginRejection
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.thunderbird.legacy.logging.Log
+
+/** What the server found for [query], newest first. */
+data class SearchResults(val query: String, val envelopes: List<Envelope>)
 
 /**
  * Cache-first facade over [MailOperations]. The inbox renders from Room and is
@@ -50,6 +58,18 @@ class MailRepository(
     val inbox: Flow<List<Envelope>> = inboxDao.envelopes().map { cached ->
         cached.map { Envelope(it.uid, it.sender, it.subject, it.date, it.unread, it.flagged) }
     }
+
+    private val _searchResults = MutableStateFlow<SearchResults?>(null)
+
+    /**
+     * The latest completed search, or null. Memory only: it reaches past the
+     * cached inbox window, so it can't live in the envelopes table. Triage
+     * actions update it along with the cache.
+     */
+    val searchResults: StateFlow<SearchResults?> = _searchResults.asStateFlow()
+
+    // Bumped by every search and clear, so a slow search can't overwrite a newer one.
+    private val searchGeneration = AtomicLong()
 
     /** Throws MessagingException (or IOException) when settings are wrong. */
     suspend fun checkSettings(account: Account) = mailService.checkSettings(account)
@@ -84,10 +104,27 @@ class MailRepository(
         )
     }
 
+    /** Searches the whole inbox on the server and publishes to [searchResults]. Throws when it fails. */
+    suspend fun search(account: Account, query: String) {
+        val generation = searchGeneration.incrementAndGet()
+        val found = mailService.searchInbox(account, query)
+        // Read after the search, as in refresh.
+        val envelopes = found.withQueuedOps(pendingOpDao.due(now()))
+        if (searchGeneration.get() == generation) {
+            _searchResults.value = SearchResults(query, envelopes)
+        }
+    }
+
+    fun clearSearch() {
+        searchGeneration.incrementAndGet()
+        _searchResults.value = null
+    }
+
     /** Live fetch (no body cache in v1); mirrors the server-side mark-read into the cache. */
     suspend fun fetchMessage(account: Account, uid: String): MessageDetail {
         val detail = mailService.fetchMessage(account, uid)
         inboxDao.setUnread(uid, false)
+        applyToSearchResults(PendingOp(uid = uid, type = PendingOp.SET_SEEN, value = true))
         return detail
     }
 
@@ -129,6 +166,7 @@ class MailRepository(
                 // racing undoArchive) commits. The loser is a no-op.
                 if (pendingArchiveTimers.remove(uid, job)) {
                     inboxDao.remove(uid)
+                    applyToSearchResults(PendingOp(uid = uid, type = PendingOp.ARCHIVE))
                     runCatching { flushPendingOps(account) }
                 }
             }
@@ -175,7 +213,12 @@ class MailRepository(
     private suspend fun triage(account: Account, op: PendingOp, applyToCache: suspend () -> Unit) {
         pendingOpDao.insert(op)
         applyToCache()
+        applyToSearchResults(op)
         runCatching { flushPendingOps(account) }
+    }
+
+    private fun applyToSearchResults(op: PendingOp) {
+        _searchResults.update { it?.copy(envelopes = it.envelopes.withQueuedOps(listOf(op))) }
     }
 
     /**
@@ -234,7 +277,7 @@ class MailRepository(
     }
 }
 
-/** The inbox as the user sees it: [ops] (in queue order) applied on top of the server's state. */
+/** Messages as the user sees them: [ops] (in queue order) applied on top of the server's state. */
 private fun List<Envelope>.withQueuedOps(ops: List<PendingOp>): List<Envelope> {
     if (ops.isEmpty()) return this
     val byUid = associateByTo(LinkedHashMap()) { it.uid }

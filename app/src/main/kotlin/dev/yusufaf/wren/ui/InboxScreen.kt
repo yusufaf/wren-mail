@@ -68,6 +68,7 @@ fun InboxScreen(
     state: InboxState,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
+    onSearch: (String) -> Unit,
     onOpenMessage: (String) -> Unit,
     onArchive: (String) -> Unit,
     onUndoArchive: (String) -> Unit,
@@ -80,6 +81,7 @@ fun InboxScreen(
     val transformationSpec = rememberTransformationSpec()
     var actionsFor by remember { mutableStateOf<Envelope?>(null) }
     var reviewingCertificate by remember { mutableStateOf(false) }
+    val searchInput = rememberTextInputLauncher("Search inbox", onSearch)
 
     ScreenScaffold(scrollState = listState) { contentPadding ->
         TransformingLazyColumn(
@@ -100,6 +102,9 @@ fun InboxScreen(
                 ) {
                     Text("Inbox")
                 }
+            }
+            item {
+                ActionRow("Search", transformationSpec, searchInput)
             }
             val envelopes = state.envelopes
             when {
@@ -164,7 +169,7 @@ fun InboxScreen(
 }
 
 @Composable
-private fun TransformingLazyColumnItemScope.EnvelopeCard(
+internal fun TransformingLazyColumnItemScope.EnvelopeCard(
     envelope: Envelope,
     transformationSpec: TransformationSpec,
     listState: TransformingLazyColumnState,
@@ -258,7 +263,7 @@ private fun TransformingLazyColumnItemScope.EnvelopeCard(
  * catch-all for the four actions two swipe slots can't hold.
  */
 @Composable
-private fun MessageActionsDialog(
+internal fun MessageActionsDialog(
     envelope: Envelope?,
     onDismiss: () -> Unit,
     onOpen: (Envelope) -> Unit,
@@ -317,7 +322,7 @@ private fun MessageActionsDialog(
 }
 
 @Composable
-private fun TransformingLazyColumnItemScope.MessageCard(
+internal fun TransformingLazyColumnItemScope.MessageCard(
     text: String,
     transformationSpec: TransformationSpec,
 ) {
@@ -338,7 +343,7 @@ private fun TransformingLazyColumnItemScope.MessageCard(
 }
 
 @Composable
-private fun TransformingLazyColumnItemScope.ActionRow(
+internal fun TransformingLazyColumnItemScope.ActionRow(
     label: String,
     transformationSpec: TransformationSpec,
     onClick: () -> Unit,

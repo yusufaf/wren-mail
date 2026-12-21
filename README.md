@@ -68,7 +68,10 @@ These are left out on purpose for the first release:
 - Push (IMAP IDLE): new mail arrives with the next background sync
 - Folders other than the inbox. Archive moves mail to a folder named `Archive`,
   which Wren creates if it is missing.
-- Older mail: the inbox shows only the 50 most recent messages
+- Browsing older mail: the inbox shows only the 50 most recent messages. Search
+  covers the whole inbox (subject, sender and recipients, not message text),
+  shows the 50 newest matches and needs a connection. Archived mail isn't
+  searched.
 - Offline reading: message bodies aren't cached, so opening one needs a
   connection
 

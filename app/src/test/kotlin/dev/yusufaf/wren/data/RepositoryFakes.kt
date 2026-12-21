@@ -96,6 +96,7 @@ internal class FakeMailOperations : MailOperations {
     var inbox: List<Envelope> = emptyList()
     var fetchFailure: Throwable? = null
     var fetchCalls = 0
+    var onSearch: suspend (String) -> List<Envelope> = { emptyList() }
 
     override suspend fun checkSettings(account: Account) = Unit
     override suspend fun releaseConnections() = Unit
@@ -106,8 +107,11 @@ internal class FakeMailOperations : MailOperations {
         return inbox
     }
 
+    override suspend fun searchInbox(account: Account, query: String, limit: Int): List<Envelope> =
+        onSearch(query)
+
     override suspend fun fetchMessage(account: Account, uid: String): MessageDetail =
-        error("not exercised by these tests")
+        MessageDetail(uid, "sender", "subject", "date", "body", flagged = false)
 
     override suspend fun setUnread(account: Account, uid: String, unread: Boolean) {
         attempt(uid)
