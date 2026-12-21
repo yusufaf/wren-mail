@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.0](https://github.com/yusufaf/wren-mail/compare/v0.1.0...v0.2.0) (2026-12-21)
+
+
+### Features
+
+* **account:** encrypt the stored IMAP password with a Keystore key ([#44](https://github.com/yusufaf/wren-mail/issues/44)) ([7c3de4a](https://github.com/yusufaf/wren-mail/commit/7c3de4a744e6a1981495b6ec2f62f053f485e1cc)), closes [#41](https://github.com/yusufaf/wren-mail/issues/41)
+* **search:** search the inbox on the server ([#57](https://github.com/yusufaf/wren-mail/issues/57)) ([d696a91](https://github.com/yusufaf/wren-mail/commit/d696a91c355149a2ec8f7c2d4a5460cbd91b097e))
+
+
+### Bug Fixes
+
+* **inbox:** list the newest message first ([#58](https://github.com/yusufaf/wren-mail/issues/58)) ([0bf5c7f](https://github.com/yusufaf/wren-mail/commit/0bf5c7fb33c1e88924e29b53be39dbceb4a79962))
+* **sync:** keep a rejected pending op from blocking the queue and the refresh ([#50](https://github.com/yusufaf/wren-mail/issues/50)) ([f21e4a3](https://github.com/yusufaf/wren-mail/commit/f21e4a3edafe331d9912eb05622a8de40e1374ba))
+
 ## 0.1.0 (2026-10-15)
 
 First release of Wren, a standalone email client for Wear OS that reads and triages IMAP mail directly on the watch.
@@ -28,5 +42,3 @@ Not in this release: compose and reply, HTML rendering, attachments, push (IMAP 
 * **mailkit:** scope the archive folder check and the store lock ([#14](https://github.com/yusufaf/wren-mail/issues/14)) ([2d07159](https://github.com/yusufaf/wren-mail/commit/2d07159eaa145f2ff4b5ab57f94ef9ea24ee9d41)), closes [#11](https://github.com/yusufaf/wren-mail/issues/11) [#12](https://github.com/yusufaf/wren-mail/issues/12)
 * **security:** keep account data out of backups and device transfer ([#36](https://github.com/yusufaf/wren-mail/issues/36)) ([cee3178](https://github.com/yusufaf/wren-mail/commit/cee3178ca3bcd6e37b31b9c3f9e9ae8461edeec6))
 * **ui:** ignore a fast second tap on the hostname-mismatch trust confirmation ([#26](https://github.com/yusufaf/wren-mail/issues/26)) ([b5f8f07](https://github.com/yusufaf/wren-mail/commit/b5f8f07d1c32c12089b2d9a497df08468dbf1b6c)), closes [#21](https://github.com/yusufaf/wren-mail/issues/21)
-
-
