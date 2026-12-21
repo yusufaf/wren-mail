@@ -27,6 +27,18 @@ private const val COLD_OVERLAP_WINDOW_MS = 200L
 class MailServiceStoreTest {
 
     @Test
+    fun `fetchInbox lists the newest message first`() = runBlocking {
+        val factory = RecordingStoreFactory { store ->
+            store.script(INBOX).messageCount = 3
+            store.script(INBOX).inboxUids = listOf("9", "7", "3")
+        }
+
+        val inbox = MailService(FakeSocketFactory, factory).fetchInbox(TEST_ACCOUNT)
+
+        assertEquals(listOf("9", "7", "3"), inbox.map { it.uid })
+    }
+
+    @Test
     fun `reuses one store across operations on the same account`() = runBlocking {
         val factory = RecordingStoreFactory()
         val service = MailService(FakeSocketFactory, factory)

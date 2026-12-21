@@ -121,7 +121,8 @@ class MailService(
             if (count == 0) return@withInbox emptyList()
 
             val messages = folder.getMessages(maxOf(1, count - limit + 1), count, null, null)
-            fetchEnvelopes(folder, messages).asReversed()
+            // getMessages() returns UIDs in descending order, so this is already newest first.
+            fetchEnvelopes(folder, messages)
         }
     }
 
