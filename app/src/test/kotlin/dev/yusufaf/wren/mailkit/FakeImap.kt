@@ -86,6 +86,10 @@ internal class FolderScript(val name: String) {
     @Volatile
     var onOpen: (OpenMode) -> Unit = {}
 
+    /** What [FakeImapFolder.getMessages] returns; like the real folder, in descending UID order. */
+    @Volatile
+    var inboxUids: List<String> = emptyList()
+
     /** What [FakeImapFolder.search] returns; like the real folder, in descending UID order. */
     @Volatile
     var searchMatches: List<String> = emptyList()
@@ -155,7 +159,7 @@ internal class FakeImapFolder(private val script: FolderScript) : ImapFolder {
         end: Int,
         earliestDate: Date?,
         listener: MessageRetrievalListener<ImapMessage>?,
-    ): List<ImapMessage> = emptyList()
+    ): List<ImapMessage> = script.inboxUids.map(::ImapMessage)
 
     override fun fetch(
         messages: List<ImapMessage>,
