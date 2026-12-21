@@ -22,6 +22,7 @@ import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import dev.yusufaf.wren.account.Account
 import dev.yusufaf.wren.data.MailRepository
+import dev.yusufaf.wren.mailkit.ConnectionFailure
 import dev.yusufaf.wren.mailkit.Envelope
 import dev.yusufaf.wren.mailkit.cleanSearchQuery
 import dev.yusufaf.wren.mailkit.isConnectionLevel
@@ -76,10 +77,12 @@ fun SearchScreen(
             throw e
         } catch (e: Exception) {
             // A rejected command's message quotes the raw IMAP command, so don't show it.
-            error = if (e.isConnectionLevel()) {
-                e.toConnectionFailure(account).message
-            } else {
-                "The server couldn't run this search"
+            val failure = e.toConnectionFailure(account)
+            error = when {
+                failure is ConnectionFailure.UntrustedCertificate ->
+                    "${failure.message}. Refresh the inbox to review it."
+                e.isConnectionLevel() -> failure.message
+                else -> "The server couldn't run this search"
             }
         }
     }

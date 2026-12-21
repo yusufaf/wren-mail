@@ -7,7 +7,6 @@ import dev.yusufaf.wren.mailkit.MessageDetail
 import dev.yusufaf.wren.mailkit.isConnectionLevel
 import dev.yusufaf.wren.mailkit.isLoginRejection
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -68,8 +67,11 @@ class MailRepository(
      */
     val searchResults: StateFlow<SearchResults?> = _searchResults.asStateFlow()
 
-    // Bumped by every search and clear, so a slow search can't overwrite a newer one.
-    private val searchGeneration = AtomicLong()
+    // The ops applied while a search is in flight, or null when none is. Each
+    // search installs its own list, so a slow search can tell it was replaced.
+    // Guarded by searchLock, as are writes to _searchResults.
+    private var opsDuringSearch: MutableList<PendingOp>? = null
+    private val searchLock = Any()
 
     /** Throws MessagingException (or IOException) when settings are wrong. */
     suspend fun checkSettings(account: Account) = mailService.checkSettings(account)
@@ -106,18 +108,24 @@ class MailRepository(
 
     /** Searches the whole inbox on the server and publishes to [searchResults]. Throws when it fails. */
     suspend fun search(account: Account, query: String) {
-        val generation = searchGeneration.incrementAndGet()
+        val ops = mutableListOf<PendingOp>()
+        synchronized(searchLock) { opsDuringSearch = ops }
+        // Read before the search: an op flushed while it runs has left the queue
+        // by the time it returns, but the server may have searched before that.
+        val queued = pendingOpDao.due(now())
         val found = mailService.searchInbox(account, query)
-        // Read after the search, as in refresh.
-        val envelopes = found.withQueuedOps(pendingOpDao.due(now()))
-        if (searchGeneration.get() == generation) {
-            _searchResults.value = SearchResults(query, envelopes)
+        synchronized(searchLock) {
+            if (opsDuringSearch !== ops) return
+            opsDuringSearch = null
+            _searchResults.value = SearchResults(query, found.withQueuedOps(queued + ops))
         }
     }
 
     fun clearSearch() {
-        searchGeneration.incrementAndGet()
-        _searchResults.value = null
+        synchronized(searchLock) {
+            opsDuringSearch = null
+            _searchResults.value = null
+        }
     }
 
     /** Live fetch (no body cache in v1); mirrors the server-side mark-read into the cache. */
@@ -218,7 +226,10 @@ class MailRepository(
     }
 
     private fun applyToSearchResults(op: PendingOp) {
-        _searchResults.update { it?.copy(envelopes = it.envelopes.withQueuedOps(listOf(op))) }
+        synchronized(searchLock) {
+            opsDuringSearch?.add(op)
+            _searchResults.update { it?.copy(envelopes = it.envelopes.withQueuedOps(listOf(op))) }
+        }
     }
 
     /**

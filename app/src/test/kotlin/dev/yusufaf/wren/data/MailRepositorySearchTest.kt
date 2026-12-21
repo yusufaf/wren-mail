@@ -8,6 +8,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -69,6 +70,28 @@ class MailRepositorySearchTest {
 
         assertEquals(listOf("2"), repository.uids())
         assertEquals(listOf("1"), mail.archived)
+    }
+
+    @Test
+    fun `ops flushed while a search runs still apply to its results`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        mail.onSearch = {
+            gate.await()
+            listOf(envelope("3"), envelope("2"), envelope("1"))
+        }
+        val repository = repository()
+        repository.archive(TEST_ACCOUNT, "1", UNDO_WINDOW_MS)
+        pendingOpDao.insert(PendingOp(uid = "2", type = PendingOp.DELETE))
+        launch { repository.search(TEST_ACCOUNT, "q") }
+        runCurrent()
+
+        advanceTimeBy(UNDO_WINDOW_MS + 1)
+        runCurrent()
+        assertTrue(pendingOpDao.ops.isEmpty())
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf("3"), repository.uids())
     }
 
     @Test
