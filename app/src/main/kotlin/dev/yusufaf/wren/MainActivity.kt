@@ -150,6 +150,9 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
         mutableStateOf<ConnectionFailure.UntrustedCertificate?>(null)
     }
     var lastRefreshAt by remember { mutableStateOf(0L) }
+    // Set when a listed message turned out to be missing. Separate from lastRefreshAt, which a
+    // refresh already in flight would overwrite; cleared only when a new refresh starts.
+    var inboxOutdated by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
@@ -165,7 +168,7 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
     fun refreshInbox(force: Boolean = true) {
         val current = account ?: return
         if (refreshing) return
-        if (!force && System.currentTimeMillis() - lastRefreshAt < INBOX_STALE_AFTER_MS) {
+        if (!force && !inboxOutdated && System.currentTimeMillis() - lastRefreshAt < INBOX_STALE_AFTER_MS) {
             // Cache is fresh enough to skip a full refetch, but a triage
             // action taken while offline still has a PendingOp waiting —
             // give it a chance to reach the server now, rather than making
@@ -179,6 +182,7 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
             return
         }
         refreshing = true
+        inboxOutdated = false
         refreshError = null
         untrustedCertificate = null
         scope.launch {
@@ -314,8 +318,7 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
                             uid = key.uid,
                             repository = repository,
                             onDone = { backStack.removeLastOrNull() },
-                            // The cached inbox is out of date: refresh on the next return to it.
-                            onNotFound = { lastRefreshAt = 0L },
+                            onNotFound = { inboxOutdated = true },
                         )
                     }
                 }
