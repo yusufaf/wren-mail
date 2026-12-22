@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/yusufaf/wren-mail/compare/v0.2.0...v0.2.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **message:** show the body when the server sends headers last ([#59](https://github.com/yusufaf/wren-mail/issues/59)) ([31ddb98](https://github.com/yusufaf/wren-mail/commit/31ddb98d174627a38679b3e491b40f28fc9f5fa4))
+
 ## [0.2.0](https://github.com/yusufaf/wren-mail/compare/v0.1.0...v0.2.0) (2026-12-21)
 
 
