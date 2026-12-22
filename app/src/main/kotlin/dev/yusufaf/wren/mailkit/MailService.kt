@@ -165,14 +165,15 @@ class MailService(
      * Fetches the plain-text body and marks the message as read. Uses
      * BODY_SANE (capped at [MAX_DOWNLOAD_SIZE]) rather than BODY, which is
      * the only fetch item the server actually honors maxDownloadSize for —
-     * BODY pulls the whole RFC822 message uncapped over the radio. Envelope,
-     * flags and body are fetched in one round trip.
+     * BODY pulls the whole RFC822 message uncapped over the radio. Flags and
+     * body (headers included) are fetched in one round trip.
      */
     override suspend fun fetchMessage(account: Account, uid: String): MessageDetail {
         return withInbox(account, OpenMode.READ_WRITE) { folder ->
             val message = folder.getMessage(uid)
+            // No ENVELOPE: BODY_SANE already includes the headers, and each part of the response is
+            // parsed over the last, so headers arriving after the body would wipe it.
             val profile = FetchProfile().apply {
-                add(FetchProfile.Item.ENVELOPE)
                 add(FetchProfile.Item.FLAGS)
                 add(FetchProfile.Item.BODY_SANE)
             }
