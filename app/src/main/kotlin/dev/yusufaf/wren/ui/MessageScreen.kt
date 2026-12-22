@@ -27,6 +27,7 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import dev.yusufaf.wren.account.Account
 import dev.yusufaf.wren.data.MailRepository
 import dev.yusufaf.wren.mailkit.MessageDetail
+import dev.yusufaf.wren.mailkit.MessageNotFoundException
 import dev.yusufaf.wren.mailkit.toConnectionFailure
 import kotlinx.coroutines.launch
 
@@ -40,7 +41,8 @@ private sealed interface MessageState {
  * Plain-text message view with the v1 triage actions. Opening the message
  * marks it read on the server; archive/delete/mark-unread apply to the cache
  * immediately (queued for the server when offline) and then leave the screen
- * via [onDone].
+ * via [onDone]. [onNotFound] reports that the server no longer returns the
+ * message, so whatever listed it is out of date.
  */
 @Composable
 fun MessageScreen(
@@ -48,6 +50,7 @@ fun MessageScreen(
     uid: String,
     repository: MailRepository,
     onDone: () -> Unit,
+    onNotFound: () -> Unit,
 ) {
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
@@ -61,6 +64,7 @@ fun MessageScreen(
         state = try {
             MessageState.Ready(repository.fetchMessage(account, uid))
         } catch (e: Exception) {
+            if (e is MessageNotFoundException) onNotFound()
             MessageState.Failed(e.toConnectionFailure(account).message)
         }
     }

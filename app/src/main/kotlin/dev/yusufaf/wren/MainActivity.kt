@@ -314,6 +314,8 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
                             uid = key.uid,
                             repository = repository,
                             onDone = { backStack.removeLastOrNull() },
+                            // The cached inbox is out of date: refresh on the next return to it.
+                            onNotFound = { lastRefreshAt = 0L },
                         )
                     }
                 }
