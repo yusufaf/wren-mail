@@ -151,7 +151,8 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
     }
     var lastRefreshAt by remember { mutableStateOf(0L) }
     // Set when a listed message turned out to be missing. Separate from lastRefreshAt, which a
-    // refresh already in flight would overwrite; cleared only when a new refresh starts.
+    // refresh already in flight would overwrite; cleared when a new refresh starts,
+    // and set again if that refresh fails.
     var inboxOutdated by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -182,6 +183,7 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
             return
         }
         refreshing = true
+        val wasOutdated = inboxOutdated
         inboxOutdated = false
         refreshError = null
         untrustedCertificate = null
@@ -190,6 +192,7 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
                 repository.refresh(current)
                 lastRefreshAt = System.currentTimeMillis()
             } catch (e: Exception) {
+                if (wasOutdated) inboxOutdated = true
                 val failure = e.toConnectionFailure(current)
                 refreshError = failure.message
                 untrustedCertificate = failure as? ConnectionFailure.UntrustedCertificate
