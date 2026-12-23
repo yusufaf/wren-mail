@@ -41,7 +41,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
@@ -53,10 +52,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as WrenApplication
-        seedAccountFromIntentForDebug(app.accountStore, intent)
-        setContent {
-            MaterialTheme {
-                WrenApp(app.accountStore, app.repository, app.trustExceptions)
+        // Runs straight through unless there is a debug account to seed. Seeding must finish
+        // before first composition, to avoid a race with the start-screen decision, but can't
+        // block this thread: it may wait for a repository call that resumes here.
+        activityScope.launch {
+            seedAccountFromIntentForDebug(app, intent)
+            setContent {
+                MaterialTheme {
+                    WrenApp(app.accountStore, app.repository, app.trustExceptions)
+                }
             }
         }
     }
@@ -89,7 +93,7 @@ class MainActivity : ComponentActivity() {
  *  --ei wren.port 3143 --es wren.security NONE --es wren.username wren
  *  --es wren.password secret`
  */
-private fun ComponentActivity.seedAccountFromIntentForDebug(accountStore: AccountStore, intent: Intent?) {
+private suspend fun ComponentActivity.seedAccountFromIntentForDebug(app: WrenApplication, intent: Intent?) {
     val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
     if (!debuggable) return
     val host = intent?.getStringExtra("wren.host") ?: return
@@ -103,11 +107,7 @@ private fun ComponentActivity.seedAccountFromIntentForDebug(accountStore: Accoun
         username = intent.getStringExtra("wren.username") ?: "",
         password = intent.getStringExtra("wren.password") ?: "",
     )
-    if (account.isComplete) {
-        // Blocking is fine here: debug-only, one small preferences write before
-        // first composition, avoiding a race with the start-screen decision.
-        runBlocking { accountStore.save(account) }
-    }
+    if (account.isComplete) app.repository.saveAccount(app.accountStore, account)
 }
 
 @Serializable
@@ -143,7 +143,9 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
     var accountLoaded by remember { mutableStateOf(false) }
     val envelopes by repository.inbox.collectAsState(initial = null)
     val failedActions by repository.failedActions.collectAsState(initial = emptyMap())
-    var refreshing by remember { mutableStateOf(false) }
+    // The account a refresh is running for, or null when none is. Compared by identity, so a
+    // refresh that outlives an account change can't report its outcome for the new account.
+    var refreshingFor by remember { mutableStateOf<Account?>(null) }
     var refreshError by remember { mutableStateOf<String?>(null) }
     // Set alongside refreshError when the failure was an untrusted certificate
     // the user can review. Plain remember: a certificate can't go in a Bundle.
@@ -169,7 +171,7 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
 
     fun refreshInbox(force: Boolean = true) {
         val current = account ?: return
-        if (refreshing) return
+        if (refreshingFor === current) return
         if (!force && !inboxOutdated && System.currentTimeMillis() - lastRefreshAt < INBOX_STALE_AFTER_MS) {
             // Cache is fresh enough to skip a full refetch, but a triage
             // action taken while offline still has a PendingOp waiting —
@@ -183,7 +185,7 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
             scope.launch { runCatching { repository.flushPendingOps(current) } }
             return
         }
-        refreshing = true
+        refreshingFor = current
         val wasOutdated = inboxOutdated
         inboxOutdated = false
         refreshError = null
@@ -191,14 +193,16 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
         scope.launch {
             try {
                 repository.refresh(current)
+                if (refreshingFor !== current) return@launch
                 lastRefreshAt = System.currentTimeMillis()
             } catch (e: Exception) {
+                if (refreshingFor !== current) return@launch
                 if (wasOutdated) inboxOutdated = true
                 val failure = e.toConnectionFailure(current)
                 refreshError = failure.message
                 untrustedCertificate = failure as? ConnectionFailure.UntrustedCertificate
             }
-            refreshing = false
+            refreshingFor = null
         }
     }
 
@@ -211,6 +215,8 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
         if (account != null && backStack.lastOrNull() is InboxKey) {
             val accountChanged = previousAccount.value != account
             previousAccount.value = account
+            // The last refresh was for the previous account, so it says nothing about this one.
+            if (accountChanged) lastRefreshAt = 0L
             refreshInbox(force = accountChanged)
         }
     }
@@ -227,6 +233,10 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
         account?.let { current -> scope.launch { repository.setFlagged(current, uid, flagged) } }
     }
 
+    fun undoArchive(uid: String) {
+        account?.let { current -> repository.undoArchive(current, uid) }
+    }
+
     fun setUnread(uid: String, unread: Boolean) {
         account?.let { current -> scope.launch { repository.setUnread(current, uid, unread) } }
     }
@@ -241,7 +251,7 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
                     InboxScreen(
                         state = InboxState(
                             envelopes,
-                            refreshing,
+                            refreshingFor != null,
                             refreshError,
                             untrustedCertificate,
                             failedActions,
@@ -256,7 +266,7 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
                         },
                         onOpenMessage = { uid -> backStack.add(MessageKey(uid)) },
                         onArchive = ::archive,
-                        onUndoArchive = { uid -> repository.undoArchive(uid) },
+                        onUndoArchive = ::undoArchive,
                         onDelete = ::delete,
                         onSetFlagged = ::setFlagged,
                         onSetUnread = ::setUnread,
@@ -279,7 +289,7 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
                         onValidateAndSave = { candidate ->
                             try {
                                 repository.checkSettings(candidate)
-                                accountStore.save(candidate)
+                                repository.saveAccount(accountStore, candidate)
                                 null
                             } catch (e: Exception) {
                                 e.toConnectionFailure(candidate)
@@ -313,7 +323,7 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
                             },
                             onOpenMessage = { uid -> backStack.add(MessageKey(uid)) },
                             onArchive = ::archive,
-                            onUndoArchive = { uid -> repository.undoArchive(uid) },
+                            onUndoArchive = ::undoArchive,
                             onDelete = ::delete,
                             onSetFlagged = ::setFlagged,
                             onSetUnread = ::setUnread,

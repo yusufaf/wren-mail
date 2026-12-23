@@ -64,7 +64,7 @@ class MailRepositorySearchTest {
 
         repository.archive(TEST_ACCOUNT, "1", UNDO_WINDOW_MS)
         repository.archive(TEST_ACCOUNT, "2", UNDO_WINDOW_MS)
-        repository.undoArchive("2")
+        repository.undoArchive(TEST_ACCOUNT, "2")
         assertEquals(listOf("2", "1"), repository.uids())
         advanceUntilIdle()
 

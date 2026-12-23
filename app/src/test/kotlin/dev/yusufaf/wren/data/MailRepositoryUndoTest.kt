@@ -41,7 +41,7 @@ class MailRepositoryUndoTest {
 
         repository.archive(TEST_ACCOUNT, "1", UNDO_WINDOW_MS)
         advanceTimeBy(1_000)
-        val undone = repository.undoArchive("1")
+        val undone = repository.undoArchive(TEST_ACCOUNT, "1")
         advanceUntilIdle()
 
         assertTrue(undone)
@@ -95,7 +95,7 @@ class MailRepositoryUndoTest {
         advanceTimeBy(UNDO_WINDOW_MS + 1)
         advanceUntilIdle()
 
-        val undone = repository.undoArchive("1")
+        val undone = repository.undoArchive(TEST_ACCOUNT, "1")
 
         assertFalse(undone)
         assertFalse(inboxDao.rows.containsKey("1"))
