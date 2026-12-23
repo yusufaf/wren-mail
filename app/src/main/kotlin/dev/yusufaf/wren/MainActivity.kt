@@ -172,7 +172,8 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
     fun refreshInbox(force: Boolean = true) {
         val current = account ?: return
         // A refresh for another mailbox may be stuck on its old server, so it doesn't block this one.
-        // One for the same mailbox does: run together, the older fetch could land last.
+        // One for the same mailbox does, since the older fetch could land last; if the settings
+        // changed meanwhile, it starts another when it ends.
         if (refreshingFor?.isSameMailbox(current.host, current.username) == true) return
         if (!force && !inboxOutdated && System.currentTimeMillis() - lastRefreshAt < INBOX_STALE_AFTER_MS) {
             // Cache is fresh enough to skip a full refetch, but a triage
@@ -196,15 +197,18 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
             try {
                 repository.refresh(current)
                 if (refreshingFor !== current) return@launch
-                lastRefreshAt = System.currentTimeMillis()
+                if (account == current) lastRefreshAt = System.currentTimeMillis()
             } catch (e: Exception) {
                 if (refreshingFor !== current) return@launch
-                if (wasOutdated) inboxOutdated = true
-                val failure = e.toConnectionFailure(current)
-                refreshError = failure.message
-                untrustedCertificate = failure as? ConnectionFailure.UntrustedCertificate
+                if (account == current) {
+                    if (wasOutdated) inboxOutdated = true
+                    val failure = e.toConnectionFailure(current)
+                    refreshError = failure.message
+                    untrustedCertificate = failure as? ConnectionFailure.UntrustedCertificate
+                }
             }
             refreshingFor = null
+            if (account != current) refreshInbox()
         }
     }
 
