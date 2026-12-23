@@ -97,6 +97,25 @@ class MailRepositoryParkTest {
     }
 
     @Test
+    fun `the next flush refetches when the connection dropped after an op was parked`() = runTest {
+        val repository = newRepository(inboxDao, pendingOpDao, mail)
+        mail.failures["1"] = rejected()
+        mail.failures["2"] = MessagingException("IO Error", IOException("Connection reset"))
+        mail.inbox = listOf(envelope("1"))
+        pendingOpDao.insert(
+            PendingOp(uid = "1", type = PendingOp.ARCHIVE, attempts = PendingOp.MAX_ATTEMPTS - 1),
+        )
+        pendingOpDao.insert(PendingOp(uid = "2", type = PendingOp.DELETE))
+        runCatching { repository.flushPendingOps(TEST_ACCOUNT) }
+        mail.failures.remove("2")
+
+        repeat(2) { repository.flushPendingOps(TEST_ACCOUNT) }
+
+        assertEquals(setOf("1"), inboxDao.rows.keys)
+        assertEquals(1, mail.fetchCalls)
+    }
+
+    @Test
     fun `later ops for a message are sent once the op ahead of them is parked`() = runTest {
         val repository = newRepository(inboxDao, pendingOpDao, mail)
         mail.failures["1"] = rejected()

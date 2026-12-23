@@ -49,6 +49,11 @@ class MailRepository(
     // send the same pending op twice.
     private val flushMutex = Mutex()
 
+    // Set when an op is parked, until a fetch puts its message back as the server
+    // has it. Outlives the flush, which can lose the connection before fetching.
+    @Volatile
+    private var refetchOwed = false
+
     // One entry per uid with a live undo window: the delayed job that will
     // commit the archive when it fires. Removal is the source of truth for
     // "is this archive still undoable" — see [archive] and [undoArchive].
@@ -106,8 +111,17 @@ class MailRepository(
     }
 
     private suspend fun replaceInbox(account: Account) {
+        // Cleared before the fetch, so an op parked while it runs still gets its own.
+        val owed = refetchOwed
+        refetchOwed = false
+        val fetched = try {
+            mailService.fetchInbox(account)
+        } catch (e: Throwable) {
+            if (owed) refetchOwed = true
+            throw e
+        }
         // Read after the fetch, so an op queued while it ran is still applied.
-        val envelopes = mailService.fetchInbox(account).withQueuedOps(pendingOpDao.due(now()))
+        val envelopes = fetched.withQueuedOps(pendingOpDao.due(now()))
         inboxDao.replaceAll(
             envelopes.mapIndexed { index, e ->
                 CachedEnvelope(e.uid, e.sender, e.subject, e.date, e.unread, e.flagged, index)
@@ -280,20 +294,19 @@ class MailRepository(
      * (including by the sync worker) without racing an in-progress undo.
      */
     suspend fun flushPendingOps(account: Account) {
-        if (!sendDueOps(account)) return
+        sendDueOps(account)
+        if (!refetchOwed) return
         try {
             replaceInbox(account)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(e, "Couldn't refetch the inbox after parking an op; the next refresh will")
+            Log.w(e, "Couldn't refetch the inbox after parking an op; the next flush will")
         }
     }
 
-    /** Returns whether an op was parked, leaving the cache out of step with the server. */
-    private suspend fun sendDueOps(account: Account): Boolean =
+    private suspend fun sendDueOps(account: Account) {
         flushMutex.withLock {
-            var parkedAny = false
             val blockedUids = mutableSetOf<String>()
             for (op in pendingOpDao.due(now())) {
                 if (op.uid in blockedUids) continue
@@ -306,14 +319,14 @@ class MailRepository(
                     val attempts = op.attempts + 1
                     Log.w(e, "Server rejected pending ${op.type} for ${op.uid} (attempt $attempts)")
                     pendingOpDao.recordRejection(op.id)
-                    if (attempts >= PendingOp.MAX_ATTEMPTS) parkedAny = true else blockedUids += op.uid
+                    if (attempts >= PendingOp.MAX_ATTEMPTS) refetchOwed = true else blockedUids += op.uid
                     continue
                 }
                 // Outside the try, so a database failure is never taken for a server rejection.
                 pendingOpDao.delete(op.id)
             }
-            parkedAny
         }
+    }
 
     private suspend fun send(account: Account, op: PendingOp) {
         when (op.type) {
