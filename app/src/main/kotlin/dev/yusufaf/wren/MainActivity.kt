@@ -171,7 +171,9 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
 
     fun refreshInbox(force: Boolean = true) {
         val current = account ?: return
-        if (refreshingFor === current) return
+        // A refresh for another mailbox may be stuck on its old server, so it doesn't block this one.
+        // One for the same mailbox does: run together, the older fetch could land last.
+        if (refreshingFor?.isSameMailbox(current.host, current.username) == true) return
         if (!force && !inboxOutdated && System.currentTimeMillis() - lastRefreshAt < INBOX_STALE_AFTER_MS) {
             // Cache is fresh enough to skip a full refetch, but a triage
             // action taken while offline still has a PendingOp waiting —
