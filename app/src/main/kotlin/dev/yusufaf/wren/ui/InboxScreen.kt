@@ -46,6 +46,7 @@ import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import androidx.wear.compose.material3.rememberRevealState
+import dev.yusufaf.wren.data.PendingOp
 import dev.yusufaf.wren.mailkit.ConnectionFailure
 import dev.yusufaf.wren.mailkit.Envelope
 import kotlinx.coroutines.launch
@@ -61,6 +62,8 @@ data class InboxState(
     val error: String?,
     /** Set when [error] came from an untrusted server certificate the user can review. */
     val untrustedCertificate: ConnectionFailure.UntrustedCertificate? = null,
+    /** Actions the server kept rejecting, by message uid. */
+    val failedActions: Map<String, PendingOp> = emptyMap(),
 )
 
 @Composable
@@ -126,6 +129,7 @@ fun InboxScreen(
                     items(envelopes, key = { it.uid }) { envelope ->
                         EnvelopeCard(
                             envelope = envelope,
+                            failedAction = state.failedActions[envelope.uid],
                             transformationSpec = transformationSpec,
                             listState = listState,
                             onClick = { onOpenMessage(envelope.uid) },
@@ -171,6 +175,7 @@ fun InboxScreen(
 @Composable
 internal fun TransformingLazyColumnItemScope.EnvelopeCard(
     envelope: Envelope,
+    failedAction: PendingOp?,
     transformationSpec: TransformationSpec,
     listState: TransformingLazyColumnState,
     onClick: () -> Unit,
@@ -253,8 +258,22 @@ internal fun TransformingLazyColumnItemScope.EnvelopeCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            failedAction?.let {
+                Text(
+                    text = failedActionText(it),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
     }
+}
+
+internal fun failedActionText(op: PendingOp): String = when (op.type) {
+    PendingOp.ARCHIVE -> "Couldn't archive"
+    PendingOp.DELETE -> "Couldn't delete"
+    PendingOp.SET_FLAGGED -> if (op.value) "Couldn't flag" else "Couldn't unflag"
+    else -> if (op.value) "Couldn't mark read" else "Couldn't mark unread"
 }
 
 /**

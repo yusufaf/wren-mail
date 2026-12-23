@@ -49,6 +49,11 @@ class MailRepository(
     // send the same pending op twice.
     private val flushMutex = Mutex()
 
+    // Set when an op is parked, until a fetch puts its message back as the server
+    // has it. Outlives the flush, which can lose the connection before fetching.
+    @Volatile
+    private var refetchOwed = false
+
     // One entry per uid with a live undo window: the delayed job that will
     // commit the archive when it fires. Removal is the source of truth for
     // "is this archive still undoable" — see [archive] and [undoArchive].
@@ -56,6 +61,11 @@ class MailRepository(
 
     val inbox: Flow<List<Envelope>> = inboxDao.envelopes().map { cached ->
         cached.map { Envelope(it.uid, it.sender, it.subject, it.date, it.unread, it.flagged) }
+    }
+
+    /** The latest action the server kept rejecting, by message uid. */
+    val failedActions: Flow<Map<String, PendingOp>> = pendingOpDao.parked().map { ops ->
+        ops.associateBy { it.uid }
     }
 
     private val _searchResults = MutableStateFlow<SearchResults?>(null)
@@ -90,15 +100,28 @@ class MailRepository(
      */
     suspend fun refresh(account: Account) {
         try {
-            flushPendingOps(account)
+            sendDueOps(account)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (e.isLoginRejection()) throw e
             Log.w(e, "Couldn't flush pending ops; refreshing the inbox anyway")
         }
+        replaceInbox(account)
+    }
+
+    private suspend fun replaceInbox(account: Account) {
+        // Cleared before the fetch, so an op parked while it runs still gets its own.
+        val owed = refetchOwed
+        refetchOwed = false
+        val fetched = try {
+            mailService.fetchInbox(account)
+        } catch (e: Throwable) {
+            if (owed) refetchOwed = true
+            throw e
+        }
         // Read after the fetch, so an op queued while it ran is still applied.
-        val envelopes = mailService.fetchInbox(account).withQueuedOps(pendingOpDao.due(now()))
+        val envelopes = fetched.withQueuedOps(pendingOpDao.due(now()))
         inboxDao.replaceAll(
             envelopes.mapIndexed { index, e ->
                 CachedEnvelope(e.uid, e.sender, e.subject, e.date, e.unread, e.flagged, index)
@@ -156,7 +179,7 @@ class MailRepository(
             }
             return
         }
-        pendingOpDao.insert(
+        enqueue(
             PendingOp(
                 uid = uid,
                 type = PendingOp.ARCHIVE,
@@ -219,10 +242,21 @@ class MailRepository(
      * just leaves the op queued for the sync worker.
      */
     private suspend fun triage(account: Account, op: PendingOp, applyToCache: suspend () -> Unit) {
-        pendingOpDao.insert(op)
+        enqueue(op)
         applyToCache()
         applyToSearchResults(op)
         runCatching { flushPendingOps(account) }
+    }
+
+    /**
+     * Queues [op], dropping what it makes moot: any parked op for the message
+     * (acting on it again is the user's answer to the failure) and any queued
+     * op it [supersedes]. Inserts first, so a crash can't lose the action.
+     */
+    private suspend fun enqueue(op: PendingOp) {
+        val earlier = pendingOpDao.forUid(op.uid)
+        pendingOpDao.insert(op)
+        earlier.filter { it.isParked || op.supersedes(it) }.forEach { pendingOpDao.delete(it.id) }
     }
 
     private fun applyToSearchResults(op: PendingOp) {
@@ -251,13 +285,27 @@ class MailRepository(
      * throws, since the rest would fail the same way. An op the server
      * rejects stays queued and is skipped along with every later op for the
      * same message, so per-message order holds while other messages go
-     * through; it is retried on every flush, with no attempt cap yet. The
+     * through. After [PendingOp.MAX_ATTEMPTS] rejections it is parked: it
+     * shows up in [failedActions], the ops behind it go ahead, and the inbox
+     * is fetched again so the message is back as the server has it. The
      * IMAP ops are safe to repeat: UID commands on a message that is already
      * gone no-op server-side. An ARCHIVE still inside its undo window is not
      * due yet — see [PendingOp.notBeforeMs] — so this can be called freely
      * (including by the sync worker) without racing an in-progress undo.
      */
     suspend fun flushPendingOps(account: Account) {
+        sendDueOps(account)
+        if (!refetchOwed) return
+        try {
+            replaceInbox(account)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(e, "Couldn't refetch the inbox after parking an op; the next flush will")
+        }
+    }
+
+    private suspend fun sendDueOps(account: Account) {
         flushMutex.withLock {
             val blockedUids = mutableSetOf<String>()
             for (op in pendingOpDao.due(now())) {
@@ -268,8 +316,10 @@ class MailRepository(
                     throw e
                 } catch (e: Exception) {
                     if (e.isConnectionLevel()) throw e
-                    Log.w(e, "Server rejected pending ${op.type} for ${op.uid}; keeping it queued")
-                    blockedUids += op.uid
+                    val attempts = op.attempts + 1
+                    Log.w(e, "Server rejected pending ${op.type} for ${op.uid} (attempt $attempts)")
+                    pendingOpDao.recordRejection(op.id)
+                    if (attempts >= PendingOp.MAX_ATTEMPTS) refetchOwed = true else blockedUids += op.uid
                     continue
                 }
                 // Outside the try, so a database failure is never taken for a server rejection.

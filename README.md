@@ -20,6 +20,7 @@ are tested on a Galaxy Watch 4 against a real Gmail account. What works today:
 - Reading messages as plain text (HTML-only mail is converted to text)
 - Archive, delete, flag and mark read/unread, from the message or by swiping or
   long-pressing an inbox row. Actions that fail offline are queued and retried.
+  If the server keeps refusing one, the message comes back marked with what failed.
 - A minified, signed release build
 
 ## Why

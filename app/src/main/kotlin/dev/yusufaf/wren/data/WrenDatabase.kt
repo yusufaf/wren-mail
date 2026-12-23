@@ -32,7 +32,9 @@ data class CachedEnvelope(
  * cache when created; removed once the IMAP operation succeeds. [value] is the
  * target state for the flag ops, unused for ARCHIVE/DELETE. [notBeforeMs] holds
  * an ARCHIVE op out of [PendingOpDao.due] until its undo window closes; zero
- * for every other op type, meaning "due immediately".
+ * for every other op type, meaning "due immediately". [attempts] counts the
+ * times the server rejected the op; at [MAX_ATTEMPTS] it is parked: never sent
+ * again, and kept only so the UI can say the action failed.
  */
 @Entity(tableName = "pending_ops")
 data class PendingOp(
@@ -41,8 +43,23 @@ data class PendingOp(
     val type: String,
     val value: Boolean = false,
     val notBeforeMs: Long = 0,
+    val attempts: Int = 0,
 ) {
+    val isParked: Boolean get() = attempts >= MAX_ATTEMPTS
+
+    /**
+     * Whether queueing this op makes [earlier], a queued op for the same
+     * message, pointless. Flag changes survive an archive or delete, so the
+     * message arrives in the other folder with them.
+     */
+    fun supersedes(earlier: PendingOp): Boolean =
+        type == earlier.type || (leavesInbox && earlier.leavesInbox)
+
+    private val leavesInbox: Boolean get() = type == ARCHIVE || type == DELETE
+
     companion object {
+        const val MAX_ATTEMPTS = 3
+
         const val ARCHIVE = "archive"
         const val DELETE = "delete"
         const val SET_FLAGGED = "set_flagged"
@@ -79,9 +96,21 @@ interface InboxDao {
 
 @Dao
 interface PendingOpDao {
-    /** Ops ready to send now — excludes an ARCHIVE still inside its undo window. */
-    @Query("SELECT * FROM pending_ops WHERE notBeforeMs <= :now ORDER BY id")
+    /** Ops ready to send now — excludes parked ops and an ARCHIVE still inside its undo window. */
+    @Query(
+        "SELECT * FROM pending_ops WHERE notBeforeMs <= :now " +
+            "AND attempts < ${PendingOp.MAX_ATTEMPTS} ORDER BY id",
+    )
     suspend fun due(now: Long): List<PendingOp>
+
+    @Query("SELECT * FROM pending_ops WHERE attempts >= ${PendingOp.MAX_ATTEMPTS} ORDER BY id")
+    fun parked(): Flow<List<PendingOp>>
+
+    @Query("SELECT * FROM pending_ops WHERE uid = :uid ORDER BY id")
+    suspend fun forUid(uid: String): List<PendingOp>
+
+    @Query("UPDATE pending_ops SET attempts = attempts + 1 WHERE id = :id")
+    suspend fun recordRejection(id: Long)
 
     @Insert
     suspend fun insert(op: PendingOp)
@@ -99,7 +128,13 @@ private val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
-@Database(entities = [CachedEnvelope::class, PendingOp::class], version = 2)
+private val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE pending_ops ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+@Database(entities = [CachedEnvelope::class, PendingOp::class], version = 3)
 abstract class WrenDatabase : RoomDatabase() {
     abstract fun inboxDao(): InboxDao
     abstract fun pendingOpDao(): PendingOpDao
@@ -107,7 +142,7 @@ abstract class WrenDatabase : RoomDatabase() {
     companion object {
         fun create(context: Context): WrenDatabase {
             return Room.databaseBuilder(context, WrenDatabase::class.java, "wren.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }

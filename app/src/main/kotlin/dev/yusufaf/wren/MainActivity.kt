@@ -142,6 +142,7 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
     var account by remember { mutableStateOf<Account?>(null) }
     var accountLoaded by remember { mutableStateOf(false) }
     val envelopes by repository.inbox.collectAsState(initial = null)
+    val failedActions by repository.failedActions.collectAsState(initial = emptyMap())
     var refreshing by remember { mutableStateOf(false) }
     var refreshError by remember { mutableStateOf<String?>(null) }
     // Set alongside refreshError when the failure was an untrusted certificate
@@ -238,7 +239,13 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
             entryProvider = entryProvider {
                 entry<InboxKey> {
                     InboxScreen(
-                        state = InboxState(envelopes, refreshing, refreshError, untrustedCertificate),
+                        state = InboxState(
+                            envelopes,
+                            refreshing,
+                            refreshError,
+                            untrustedCertificate,
+                            failedActions,
+                        ),
                         onRefresh = { refreshInbox(force = true) },
                         onOpenSettings = { backStack.add(SetupKey) },
                         onSearch = { text ->
