@@ -10,6 +10,7 @@ import dev.yusufaf.wren.mailkit.MessageDetail
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.currentTime
 
@@ -64,7 +65,18 @@ internal class FakePendingOpDao : PendingOpDao {
     val ops = mutableListOf<PendingOp>()
 
     override suspend fun due(now: Long): List<PendingOp> =
-        ops.filter { it.notBeforeMs <= now }.sortedBy { it.id }
+        ops.filter { it.notBeforeMs <= now && it.attempts < PendingOp.MAX_ATTEMPTS }.sortedBy { it.id }
+
+    override fun parked(): Flow<List<PendingOp>> = flow {
+        emit(ops.filter { it.attempts >= PendingOp.MAX_ATTEMPTS }.sortedBy { it.id })
+    }
+
+    override suspend fun forUid(uid: String): List<PendingOp> =
+        ops.filter { it.uid == uid }.sortedBy { it.id }
+
+    override suspend fun recordRejection(id: Long) {
+        ops.replaceAll { if (it.id == id) it.copy(attempts = it.attempts + 1) else it }
+    }
 
     override suspend fun insert(op: PendingOp) {
         ops.add(op.copy(id = nextId++))

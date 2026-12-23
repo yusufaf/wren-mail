@@ -49,6 +49,7 @@ fun SearchScreen(
 ) {
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
+    val failedActions by repository.failedActions.collectAsState(initial = emptyMap())
     val latest by repository.searchResults.collectAsState()
     val envelopes = latest?.takeIf { it.query == query }?.envelopes
     var attempt by remember { mutableStateOf(0) }
@@ -124,6 +125,7 @@ fun SearchScreen(
                 else -> items(envelopes, key = { it.uid }) { envelope ->
                     EnvelopeCard(
                         envelope = envelope,
+                        failedAction = failedActions[envelope.uid],
                         transformationSpec = transformationSpec,
                         listState = listState,
                         onClick = { onOpenMessage(envelope.uid) },

@@ -58,6 +58,11 @@ class MailRepository(
         cached.map { Envelope(it.uid, it.sender, it.subject, it.date, it.unread, it.flagged) }
     }
 
+    /** The latest action the server kept rejecting, by message uid. */
+    val failedActions: Flow<Map<String, PendingOp>> = pendingOpDao.parked().map { ops ->
+        ops.associateBy { it.uid }
+    }
+
     private val _searchResults = MutableStateFlow<SearchResults?>(null)
 
     /**
@@ -90,13 +95,17 @@ class MailRepository(
      */
     suspend fun refresh(account: Account) {
         try {
-            flushPendingOps(account)
+            sendDueOps(account)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (e.isLoginRejection()) throw e
             Log.w(e, "Couldn't flush pending ops; refreshing the inbox anyway")
         }
+        replaceInbox(account)
+    }
+
+    private suspend fun replaceInbox(account: Account) {
         // Read after the fetch, so an op queued while it ran is still applied.
         val envelopes = mailService.fetchInbox(account).withQueuedOps(pendingOpDao.due(now()))
         inboxDao.replaceAll(
@@ -156,7 +165,7 @@ class MailRepository(
             }
             return
         }
-        pendingOpDao.insert(
+        enqueue(
             PendingOp(
                 uid = uid,
                 type = PendingOp.ARCHIVE,
@@ -219,10 +228,21 @@ class MailRepository(
      * just leaves the op queued for the sync worker.
      */
     private suspend fun triage(account: Account, op: PendingOp, applyToCache: suspend () -> Unit) {
-        pendingOpDao.insert(op)
+        enqueue(op)
         applyToCache()
         applyToSearchResults(op)
         runCatching { flushPendingOps(account) }
+    }
+
+    /**
+     * Queues [op], dropping what it makes moot: any parked op for the message
+     * (acting on it again is the user's answer to the failure) and any queued
+     * op it [supersedes]. Inserts first, so a crash can't lose the action.
+     */
+    private suspend fun enqueue(op: PendingOp) {
+        val earlier = pendingOpDao.forUid(op.uid)
+        pendingOpDao.insert(op)
+        earlier.filter { it.isParked || op.supersedes(it) }.forEach { pendingOpDao.delete(it.id) }
     }
 
     private fun applyToSearchResults(op: PendingOp) {
@@ -251,14 +271,29 @@ class MailRepository(
      * throws, since the rest would fail the same way. An op the server
      * rejects stays queued and is skipped along with every later op for the
      * same message, so per-message order holds while other messages go
-     * through; it is retried on every flush, with no attempt cap yet. The
+     * through. After [PendingOp.MAX_ATTEMPTS] rejections it is parked: it
+     * shows up in [failedActions], the ops behind it go ahead, and the inbox
+     * is fetched again so the message is back as the server has it. The
      * IMAP ops are safe to repeat: UID commands on a message that is already
      * gone no-op server-side. An ARCHIVE still inside its undo window is not
      * due yet — see [PendingOp.notBeforeMs] — so this can be called freely
      * (including by the sync worker) without racing an in-progress undo.
      */
     suspend fun flushPendingOps(account: Account) {
+        if (!sendDueOps(account)) return
+        try {
+            replaceInbox(account)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(e, "Couldn't refetch the inbox after parking an op; the next refresh will")
+        }
+    }
+
+    /** Returns whether an op was parked, leaving the cache out of step with the server. */
+    private suspend fun sendDueOps(account: Account): Boolean =
         flushMutex.withLock {
+            var parkedAny = false
             val blockedUids = mutableSetOf<String>()
             for (op in pendingOpDao.due(now())) {
                 if (op.uid in blockedUids) continue
@@ -268,15 +303,17 @@ class MailRepository(
                     throw e
                 } catch (e: Exception) {
                     if (e.isConnectionLevel()) throw e
-                    Log.w(e, "Server rejected pending ${op.type} for ${op.uid}; keeping it queued")
-                    blockedUids += op.uid
+                    val attempts = op.attempts + 1
+                    Log.w(e, "Server rejected pending ${op.type} for ${op.uid} (attempt $attempts)")
+                    pendingOpDao.recordRejection(op.id)
+                    if (attempts >= PendingOp.MAX_ATTEMPTS) parkedAny = true else blockedUids += op.uid
                     continue
                 }
                 // Outside the try, so a database failure is never taken for a server rejection.
                 pendingOpDao.delete(op.id)
             }
+            parkedAny
         }
-    }
 
     private suspend fun send(account: Account, op: PendingOp) {
         when (op.type) {
