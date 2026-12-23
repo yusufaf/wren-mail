@@ -4,7 +4,6 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.fsck.k9.mail.ConnectionSecurity
@@ -14,10 +13,7 @@ import java.security.ProviderException
 import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,17 +41,6 @@ private val PASSWORD = stringPreferencesKey("password")
 private val PASSWORD_CIPHERTEXT = stringPreferencesKey("password_ciphertext")
 private val PASSWORD_IV = stringPreferencesKey("password_iv")
 
-/** In-memory `DataStore<Preferences>`: writes are serialized like the real one and re-emit `data`. */
-private class InMemoryDataStore : DataStore<Preferences> {
-    private val state = MutableStateFlow(emptyPreferences())
-    private val mutex = Mutex()
-
-    override val data: Flow<Preferences> get() = state
-
-    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
-        mutex.withLock { transform(state.value).also { state.value = it } }
-}
-
 /** Passes reads through to [delegate] but can make every write fail, as a full disk would. */
 private class FailingWritesDataStore(private val delegate: DataStore<Preferences>) : DataStore<Preferences> {
     var failWrites = false
@@ -65,29 +50,6 @@ private class FailingWritesDataStore(private val delegate: DataStore<Preferences
     override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
         if (failWrites) throw IOException("fake")
         return delegate.updateData(transform)
-    }
-}
-
-/** XORs each byte with a constant and uses a fixed IV, so tests can predict and corrupt it. */
-private class FakePasswordCipher : PasswordCipher {
-    var encryptFailure: Exception? = null
-    var decryptFailure: Exception? = null
-
-    override fun encrypt(plaintext: String): EncryptedPassword {
-        encryptFailure?.let { throw it }
-        return EncryptedPassword(xor(plaintext.toByteArray(Charsets.UTF_8)), IV.copyOf())
-    }
-
-    override fun decrypt(encrypted: EncryptedPassword): String {
-        decryptFailure?.let { throw it }
-        if (!encrypted.iv.contentEquals(IV)) throw PasswordUnrecoverableException("fake")
-        return String(xor(encrypted.ciphertext), Charsets.UTF_8)
-    }
-
-    private fun xor(bytes: ByteArray) = ByteArray(bytes.size) { (bytes[it].toInt() xor 0x5A).toByte() }
-
-    private companion object {
-        val IV = byteArrayOf(1, 2, 3)
     }
 }
 
@@ -118,7 +80,7 @@ class AccountStoreTest {
 
     @Test
     fun `save stores the password only as ciphertext`() = runTest {
-        store.save(TEST_ACCOUNT)
+        store.save(TEST_ACCOUNT) {}
 
         val prefs = raw()
         assertNull(prefs[PASSWORD])
@@ -129,7 +91,7 @@ class AccountStoreTest {
 
     @Test
     fun `saved account reads back decrypted`() = runTest {
-        store.save(TEST_ACCOUNT)
+        store.save(TEST_ACCOUNT) {}
 
         assertEquals(TEST_ACCOUNT, store.account.first())
     }
@@ -175,7 +137,7 @@ class AccountStoreTest {
 
     @Test
     fun `transient decrypt failure keeps the account`() = runTest {
-        store.save(TEST_ACCOUNT)
+        store.save(TEST_ACCOUNT) {}
         val saved = raw()
 
         for (e in listOf(
@@ -195,7 +157,7 @@ class AccountStoreTest {
 
     @Test
     fun `cancellation from decrypt is not swallowed`() = runTest {
-        store.save(TEST_ACCOUNT)
+        store.save(TEST_ACCOUNT) {}
         val saved = raw()
         cipher.decryptFailure = CancellationException("fake")
 
@@ -229,7 +191,7 @@ class AccountStoreTest {
     fun `save replaces a legacy plaintext password`() = runTest {
         seedLegacyAccount()
 
-        store.save(TEST_ACCOUNT.copy(password = "new"))
+        store.save(TEST_ACCOUNT.copy(password = "new")) {}
 
         assertNull(raw()[PASSWORD])
         assertEquals("new", store.account.first()?.password)
@@ -237,7 +199,7 @@ class AccountStoreTest {
 
     @Test
     fun `undecryptable password clears the account`() = runTest {
-        store.save(TEST_ACCOUNT)
+        store.save(TEST_ACCOUNT) {}
         cipher.decryptFailure = PasswordUnrecoverableException("fake")
 
         assertNull(store.account.first())
@@ -273,11 +235,65 @@ class AccountStoreTest {
 
     @Test
     fun `undecryptable password reads as no account when the clear write fails`() = runTest {
-        store.save(TEST_ACCOUNT)
+        store.save(TEST_ACCOUNT) {}
         cipher.decryptFailure = PasswordUnrecoverableException("fake")
         writes.failWrites = true
 
         assertNull(store.account.first())
         assertNotNull(raw()[PASSWORD_CIPHERTEXT])
+    }
+
+    private suspend fun mailboxChangesSaving(account: Account): Int {
+        var changes = 0
+        store.save(account) { changes++ }
+        return changes
+    }
+
+    @Test
+    fun `save reports a new host or username as a mailbox change`() = runTest {
+        store.save(TEST_ACCOUNT) {}
+
+        assertEquals(1, mailboxChangesSaving(TEST_ACCOUNT.copy(host = "other.example.com")))
+        assertEquals(1, mailboxChangesSaving(TEST_ACCOUNT.copy(host = "other.example.com", username = "bob")))
+    }
+
+    @Test
+    fun `save doesn't report a new password, port, security or host case`() = runTest {
+        store.save(TEST_ACCOUNT) {}
+
+        assertEquals(0, mailboxChangesSaving(TEST_ACCOUNT.copy(password = "new")))
+        assertEquals(0, mailboxChangesSaving(TEST_ACCOUNT.copy(port = 143)))
+        assertEquals(0, mailboxChangesSaving(TEST_ACCOUNT.copy(security = ConnectionSecurity.NONE)))
+        assertEquals(0, mailboxChangesSaving(TEST_ACCOUNT.copy(host = "IMAP.example.com")))
+    }
+
+    @Test
+    fun `save compares with the stored account when its password can't be read`() = runTest {
+        store.save(TEST_ACCOUNT) {}
+        cipher.decryptFailure = IllegalStateException("fake")
+        assertNull(store.account.first())
+
+        assertEquals(0, mailboxChangesSaving(TEST_ACCOUNT.copy(password = "new")))
+        assertEquals(1, mailboxChangesSaving(TEST_ACCOUNT.copy(username = "bob")))
+    }
+
+    @Test
+    fun `save reports a mailbox change when the stored account was cleared`() = runTest {
+        store.save(TEST_ACCOUNT) {}
+        store.clear()
+
+        assertEquals(1, mailboxChangesSaving(TEST_ACCOUNT))
+    }
+
+    @Test
+    fun `save writes nothing when handling the mailbox change fails`() = runTest {
+        store.save(TEST_ACCOUNT) {}
+
+        val thrown = runCatching {
+            store.save(TEST_ACCOUNT.copy(username = "bob")) { throw IOException("fake") }
+        }.exceptionOrNull()
+
+        assertTrue(thrown is IOException)
+        assertEquals(TEST_ACCOUNT, store.account.first())
     }
 }

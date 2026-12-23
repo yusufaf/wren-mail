@@ -120,6 +120,9 @@ interface PendingOpDao {
 
     @Query("DELETE FROM pending_ops WHERE uid = :uid")
     suspend fun deleteByUid(uid: String)
+
+    @Query("DELETE FROM pending_ops")
+    suspend fun clear()
 }
 
 private val MIGRATION_1_2 = object : Migration(1, 2) {

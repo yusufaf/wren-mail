@@ -58,9 +58,16 @@ class AccountStore(
         .distinctUntilChanged()
         .flowOn(Dispatchers.IO)
 
-    suspend fun save(account: Account) {
+    /**
+     * Runs [onMailboxChange] just before the write unless the stored account is the
+     * same mailbox. Compares what is stored rather than [account], which also reads
+     * as null when the password can't be decrypted. If [onMailboxChange] throws,
+     * nothing is saved.
+     */
+    suspend fun save(account: Account, onMailboxChange: suspend () -> Unit) {
         val encrypted = withContext(Dispatchers.IO) { cipher.encrypt(account.password) }
         dataStore.edit { prefs ->
+            if (!account.isSameMailbox(prefs[Keys.host], prefs[Keys.username])) onMailboxChange()
             prefs[Keys.host] = account.host
             prefs[Keys.port] = account.port
             prefs[Keys.security] = account.security.name

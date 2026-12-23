@@ -1,6 +1,7 @@
 package dev.yusufaf.wren.data
 
 import dev.yusufaf.wren.account.Account
+import dev.yusufaf.wren.account.AccountStore
 import dev.yusufaf.wren.mailkit.Envelope
 import dev.yusufaf.wren.mailkit.MailOperations
 import dev.yusufaf.wren.mailkit.MessageDetail
@@ -46,8 +47,19 @@ class MailRepository(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     // Serializes flushes so a UI-triggered flush and the sync worker can't
-    // send the same pending op twice.
-    private val flushMutex = Mutex()
+    // send the same pending op twice. Replaced when the mailbox changes, so the
+    // new account's first flush doesn't queue behind one for the old account.
+    @Volatile
+    private var flushMutex = Mutex()
+
+    // Held for every local write that depends on whose mailbox the tables hold,
+    // and while [saveAccount] replaces it. Never held across a network call.
+    private val mailboxLock = Mutex()
+
+    // The account last saved by this process, or null when none was: every caller
+    // then has the stored one. Written under mailboxLock.
+    @Volatile
+    private var savedAccount: Account? = null
 
     // Set when an op is parked, until a fetch puts its message back as the server
     // has it. Outlives the flush, which can lose the connection before fetching.
@@ -86,6 +98,44 @@ class MailRepository(
     /** Throws MessagingException (or IOException) when settings are wrong. */
     suspend fun checkSettings(account: Account) = mailService.checkSettings(account)
 
+    /**
+     * Saves [account]. When its host or username differs from the stored one,
+     * first drops everything held for the old mailbox: the tables are keyed by
+     * UID, which would name unrelated messages in the new one. Calls still
+     * running for the old account can no longer change the tables. Clearing
+     * comes before the save, so a crash between them can't leave the old queue
+     * with the new account.
+     */
+    suspend fun saveAccount(accountStore: AccountStore, account: Account) {
+        mailboxLock.withLock {
+            // Not cancellable halfway: that would drop the queue without switching.
+            withContext(NonCancellable) {
+                accountStore.save(account, onMailboxChange = ::forgetMailbox)
+                savedAccount = account
+            }
+        }
+    }
+
+    /** Must be called under [mailboxLock]. */
+    private suspend fun forgetMailbox() {
+        pendingArchiveTimers.values.forEach { it.cancel() }
+        pendingArchiveTimers.clear()
+        flushMutex = Mutex()
+        refetchOwed = false
+        clearSearch()
+        pendingOpDao.clear()
+        inboxDao.clear()
+    }
+
+    /** False once a different mailbox was saved after the caller read [account]. */
+    private fun isCurrent(account: Account): Boolean =
+        savedAccount?.isSameMailbox(account.host, account.username) ?: true
+
+    /** Runs [block] with the mailbox held in place, or skips it if [account] is no longer current. */
+    private suspend fun ifCurrent(account: Account, block: suspend () -> Unit) {
+        mailboxLock.withLock { if (isCurrent(account)) block() }
+    }
+
     /** Closes any pooled connection; called when the app backgrounds. */
     suspend fun releaseConnections() = mailService.releaseConnections()
 
@@ -96,7 +146,8 @@ class MailRepository(
      * queued for the next sync and doesn't stop the fetch, unless the server
      * rejected the login: the fetch would log in with the same credentials,
      * and each failed attempt counts toward a provider lockout. Throws when
-     * the inbox fetch fails or the login was rejected.
+     * the inbox fetch fails or the login was rejected. Does nothing if
+     * [account] is no longer the saved mailbox.
      */
     suspend fun refresh(account: Account) {
         try {
@@ -111,6 +162,7 @@ class MailRepository(
     }
 
     private suspend fun replaceInbox(account: Account) {
+        if (!isCurrent(account)) return
         // Cleared before the fetch, so an op parked while it runs still gets its own.
         val owed = refetchOwed
         refetchOwed = false
@@ -120,13 +172,15 @@ class MailRepository(
             if (owed) refetchOwed = true
             throw e
         }
-        // Read after the fetch, so an op queued while it ran is still applied.
-        val envelopes = fetched.withQueuedOps(pendingOpDao.due(now()))
-        inboxDao.replaceAll(
-            envelopes.mapIndexed { index, e ->
-                CachedEnvelope(e.uid, e.sender, e.subject, e.date, e.unread, e.flagged, index)
-            },
-        )
+        ifCurrent(account) {
+            // Read after the fetch, so an op queued while it ran is still applied.
+            val envelopes = fetched.withQueuedOps(pendingOpDao.due(now()))
+            inboxDao.replaceAll(
+                envelopes.mapIndexed { index, e ->
+                    CachedEnvelope(e.uid, e.sender, e.subject, e.date, e.unread, e.flagged, index)
+                },
+            )
+        }
     }
 
     /** Searches the whole inbox on the server and publishes to [searchResults]. Throws when it fails. */
@@ -138,7 +192,7 @@ class MailRepository(
         val queued = pendingOpDao.due(now())
         val found = mailService.searchInbox(account, query)
         synchronized(searchLock) {
-            if (opsDuringSearch !== ops) return
+            if (opsDuringSearch !== ops || !isCurrent(account)) return
             opsDuringSearch = null
             _searchResults.value = SearchResults(query, found.withQueuedOps(queued + ops))
         }
@@ -154,8 +208,10 @@ class MailRepository(
     /** Live fetch (no body cache in v1); mirrors the server-side mark-read into the cache. */
     suspend fun fetchMessage(account: Account, uid: String): MessageDetail {
         val detail = mailService.fetchMessage(account, uid)
-        inboxDao.setUnread(uid, false)
-        applyToSearchResults(PendingOp(uid = uid, type = PendingOp.SET_SEEN, value = true))
+        ifCurrent(account) {
+            inboxDao.setUnread(uid, false)
+            applyToSearchResults(PendingOp(uid = uid, type = PendingOp.SET_SEEN, value = true))
+        }
         return detail
     }
 
@@ -172,63 +228,64 @@ class MailRepository(
      * waiting for the next refresh.
      */
     suspend fun archive(account: Account, uid: String, undoWindowMs: Long = 0L) {
-        cancelPendingArchive(uid)
         if (undoWindowMs <= 0L) {
             triage(account, PendingOp(uid = uid, type = PendingOp.ARCHIVE)) {
                 inboxDao.remove(uid)
             }
             return
         }
-        enqueue(
-            PendingOp(
-                uid = uid,
-                type = PendingOp.ARCHIVE,
-                notBeforeMs = now() + undoWindowMs,
-            ),
-        )
-        lateinit var job: Job
-        job = scope.launch {
-            delay(undoWindowMs)
-            // NonCancellable: once the window has elapsed uncancelled, this
-            // must finish — a cancelled removal here would leave the op
-            // persisted but the cache still showing the message as present.
-            withContext(NonCancellable) {
-                // Atomic: only the caller that wins this removal (this job,
-                // racing undoArchive) commits. The loser is a no-op.
-                if (pendingArchiveTimers.remove(uid, job)) {
-                    inboxDao.remove(uid)
-                    applyToSearchResults(PendingOp(uid = uid, type = PendingOp.ARCHIVE))
-                    runCatching { flushPendingOps(account) }
+        ifCurrent(account) {
+            cancelPendingArchive(uid)
+            enqueue(
+                PendingOp(
+                    uid = uid,
+                    type = PendingOp.ARCHIVE,
+                    notBeforeMs = now() + undoWindowMs,
+                ),
+            )
+            lateinit var job: Job
+            job = scope.launch {
+                delay(undoWindowMs)
+                // NonCancellable: once the window has elapsed uncancelled, this
+                // must finish — a cancelled removal here would leave the op
+                // persisted but the cache still showing the message as present.
+                withContext(NonCancellable) {
+                    // Atomic: only the caller that wins this removal (this job,
+                    // racing undoArchive) commits. The loser is a no-op.
+                    if (pendingArchiveTimers.remove(uid, job)) {
+                        ifCurrent(account) {
+                            inboxDao.remove(uid)
+                            applyToSearchResults(PendingOp(uid = uid, type = PendingOp.ARCHIVE))
+                        }
+                        runCatching { flushPendingOps(account) }
+                    }
                 }
             }
+            pendingArchiveTimers[uid] = job
         }
-        pendingArchiveTimers[uid] = job
     }
 
     /** Returns false if the undo window already closed (or there wasn't one). */
-    fun undoArchive(uid: String): Boolean {
+    fun undoArchive(account: Account, uid: String): Boolean {
         val job = pendingArchiveTimers.remove(uid) ?: return false
         job.cancel()
-        scope.launch { pendingOpDao.deleteByUid(uid) }
+        scope.launch { ifCurrent(account) { pendingOpDao.deleteByUid(uid) } }
         return true
     }
 
     suspend fun delete(account: Account, uid: String) {
-        cancelPendingArchive(uid)
         triage(account, PendingOp(uid = uid, type = PendingOp.DELETE)) {
             inboxDao.remove(uid)
         }
     }
 
     suspend fun setFlagged(account: Account, uid: String, flagged: Boolean) {
-        cancelPendingArchive(uid)
         triage(account, PendingOp(uid = uid, type = PendingOp.SET_FLAGGED, value = flagged)) {
             inboxDao.setFlagged(uid, flagged)
         }
     }
 
     suspend fun setUnread(account: Account, uid: String, unread: Boolean) {
-        cancelPendingArchive(uid)
         triage(account, PendingOp(uid = uid, type = PendingOp.SET_SEEN, value = !unread)) {
             inboxDao.setUnread(uid, unread)
         }
@@ -242,9 +299,12 @@ class MailRepository(
      * just leaves the op queued for the sync worker.
      */
     private suspend fun triage(account: Account, op: PendingOp, applyToCache: suspend () -> Unit) {
-        enqueue(op)
-        applyToCache()
-        applyToSearchResults(op)
+        ifCurrent(account) {
+            cancelPendingArchive(op.uid)
+            enqueue(op)
+            applyToCache()
+            applyToSearchResults(op)
+        }
         runCatching { flushPendingOps(account) }
     }
 
@@ -308,7 +368,10 @@ class MailRepository(
     private suspend fun sendDueOps(account: Account) {
         flushMutex.withLock {
             val blockedUids = mutableSetOf<String>()
-            for (op in pendingOpDao.due(now())) {
+            var due = emptyList<PendingOp>()
+            ifCurrent(account) { due = pendingOpDao.due(now()) }
+            for (op in due) {
+                if (!isCurrent(account)) return
                 if (op.uid in blockedUids) continue
                 try {
                     send(account, op)

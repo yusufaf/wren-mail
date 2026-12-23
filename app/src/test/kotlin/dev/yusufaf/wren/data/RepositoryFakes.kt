@@ -89,6 +89,10 @@ internal class FakePendingOpDao : PendingOpDao {
     override suspend fun deleteByUid(uid: String) {
         ops.removeAll { it.uid == uid }
     }
+
+    override suspend fun clear() {
+        ops.clear()
+    }
 }
 
 /**
@@ -105,9 +109,14 @@ internal class FakeMailOperations : MailOperations {
     val failures = mutableMapOf<String, Throwable>()
     val attempted = mutableListOf<String>()
 
+    /** The account of each entry in [attempted]. */
+    val attemptedBy = mutableListOf<Account>()
+    var onAttempt: suspend (Account) -> Unit = {}
+
     var inbox: List<Envelope> = emptyList()
     var fetchFailure: Throwable? = null
     var fetchCalls = 0
+    var onFetch: suspend (Account) -> Unit = {}
     var onSearch: suspend (String) -> List<Envelope> = { emptyList() }
 
     override suspend fun checkSettings(account: Account) = Unit
@@ -115,6 +124,7 @@ internal class FakeMailOperations : MailOperations {
 
     override suspend fun fetchInbox(account: Account, limit: Int): List<Envelope> {
         fetchCalls++
+        onFetch(account)
         fetchFailure?.let { throw it }
         return inbox
     }
@@ -126,27 +136,29 @@ internal class FakeMailOperations : MailOperations {
         MessageDetail(uid, "sender", "subject", "date", "body", flagged = false)
 
     override suspend fun setUnread(account: Account, uid: String, unread: Boolean) {
-        attempt(uid)
+        attempt(account, uid)
         this.unread.add(uid to unread)
     }
 
     override suspend fun setFlagged(account: Account, uid: String, flagged: Boolean) {
-        attempt(uid)
+        attempt(account, uid)
         this.flagged.add(uid to flagged)
     }
 
     override suspend fun deleteMessage(account: Account, uid: String) {
-        attempt(uid)
+        attempt(account, uid)
         deleted.add(uid)
     }
 
     override suspend fun archiveMessage(account: Account, uid: String) {
-        attempt(uid)
+        attempt(account, uid)
         archived.add(uid)
     }
 
-    private fun attempt(uid: String) {
+    private suspend fun attempt(account: Account, uid: String) {
         attempted.add(uid)
+        attemptedBy.add(account)
+        onAttempt(account)
         failures[uid]?.let { throw it }
     }
 }
