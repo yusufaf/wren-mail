@@ -5,9 +5,13 @@ import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -25,6 +29,19 @@ class MailServiceFetchMessageTest {
     @Test
     fun `body survives when the server sends the body first`() = assertBodyIsRead(bodyFirst = true)
 
+    @Test
+    fun `a message the server no longer has is an error and is not marked read`() {
+        ScriptedImapServer(bodyFirst = false, hasMessage = false).use { server ->
+            val account = TEST_ACCOUNT.copy(host = "127.0.0.1", port = server.port)
+
+            assertThrows(MessageNotFoundException::class.java) {
+                runBlocking { MailService(FakeSocketFactory).fetchMessage(account, "1") }
+            }
+            assertTrue(server.commands.any { it.startsWith("UID FETCH") })
+            assertFalse(server.commands.any { it.startsWith("UID STORE") })
+        }
+    }
+
     private fun assertBodyIsRead(bodyFirst: Boolean) {
         ScriptedImapServer(bodyFirst).use { server ->
             val account = TEST_ACCOUNT.copy(host = "127.0.0.1", port = server.port)
@@ -37,7 +54,11 @@ class MailServiceFetchMessageTest {
     }
 }
 
-private class ScriptedImapServer(private val bodyFirst: Boolean) : AutoCloseable {
+private class ScriptedImapServer(
+    private val bodyFirst: Boolean,
+    private val hasMessage: Boolean = true,
+) : AutoCloseable {
+    val commands = CopyOnWriteArrayList<String>()
     private val serverSocket = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
     val port: Int get() = serverSocket.localPort
 
@@ -65,6 +86,7 @@ private class ScriptedImapServer(private val bodyFirst: Boolean) : AutoCloseable
             val line = input.readLine() ?: return
             val tag = line.substringBefore(' ')
             val command = line.substringAfter(' ').uppercase()
+            commands += command
             when {
                 command.startsWith("CAPABILITY") -> send("* CAPABILITY IMAP4REV1 AUTH=PLAIN\r\n")
                 command.startsWith("AUTHENTICATE") -> {
@@ -73,7 +95,7 @@ private class ScriptedImapServer(private val bodyFirst: Boolean) : AutoCloseable
                 }
                 command.startsWith("LIST") -> send("* LIST () \"/\" INBOX\r\n")
                 command.startsWith("SELECT") -> send("* 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n")
-                command.startsWith("UID FETCH") -> send(fetchResponse(command))
+                command.startsWith("UID FETCH") && hasMessage -> send(fetchResponse(command))
             }
             send("$tag OK done\r\n")
         }

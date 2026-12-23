@@ -4,6 +4,7 @@ import com.fsck.k9.mail.AuthType
 import com.fsck.k9.mail.FetchProfile
 import com.fsck.k9.mail.ServerSettings
 import com.fsck.k9.mail.ssl.TrustedSocketFactory
+import com.fsck.k9.mail.store.imap.FetchListener
 import com.fsck.k9.mail.store.imap.ImapClientInfo
 import com.fsck.k9.mail.store.imap.ImapFolder
 import com.fsck.k9.mail.store.imap.ImapMessage
@@ -18,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import net.thunderbird.core.common.exception.MessagingException
 import net.thunderbird.core.common.mail.Flag
 
 data class Envelope(
@@ -38,6 +40,10 @@ data class MessageDetail(
     val flagged: Boolean,
 )
 
+/** The server returned nothing for a message, which is how IMAP answers for one that was deleted or moved. */
+class MessageNotFoundException :
+    MessagingException("Couldn't load this message. It may have been deleted or moved.", true)
+
 /**
  * The subset of [MailService] that [dev.yusufaf.wren.data.MailRepository] calls
  * against a live server. Extracted so repository tests can fake the network
@@ -50,6 +56,7 @@ interface MailOperations {
     suspend fun fetchInbox(account: Account, limit: Int = 50): List<Envelope>
     /** Newest first. Matches [query] against subject, sender and recipients across the whole inbox. */
     suspend fun searchInbox(account: Account, query: String, limit: Int = 50): List<Envelope>
+    /** Throws [MessageNotFoundException] when the server returns nothing for [uid]. */
     suspend fun fetchMessage(account: Account, uid: String): MessageDetail
     suspend fun setUnread(account: Account, uid: String, unread: Boolean)
     suspend fun setFlagged(account: Account, uid: String, flagged: Boolean)
@@ -177,7 +184,14 @@ class MailService(
                 add(FetchProfile.Item.FLAGS)
                 add(FetchProfile.Item.BODY_SANE)
             }
-            folder.fetch(listOf(message), profile, null, MAX_DOWNLOAD_SIZE)
+            var found = false
+            val listener = object : FetchListener {
+                override fun onFetchResponse(message: ImapMessage, isFirstResponse: Boolean) {
+                    found = true
+                }
+            }
+            folder.fetch(listOf(message), profile, listener, MAX_DOWNLOAD_SIZE)
+            if (!found) throw MessageNotFoundException()
 
             folder.setFlags(listOf(message), setOf(Flag.SEEN), true)
 
