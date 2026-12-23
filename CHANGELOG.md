@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.2](https://github.com/yusufaf/wren-mail/compare/v0.2.1...v0.2.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **message:** report a message the server no longer has ([#61](https://github.com/yusufaf/wren-mail/issues/61)) ([4eeeeb3](https://github.com/yusufaf/wren-mail/commit/4eeeeb38f094291bc68d15f7d9e009753587a08b))
+* **sync:** clear queued actions and the cached inbox when the account changes ([#68](https://github.com/yusufaf/wren-mail/issues/68)) ([18c9e04](https://github.com/yusufaf/wren-mail/commit/18c9e04fb8f5c98244a4a254a43ebd145cf2fe38))
+* **sync:** park and surface an action the server keeps rejecting ([#62](https://github.com/yusufaf/wren-mail/issues/62)) ([401c1cd](https://github.com/yusufaf/wren-mail/commit/401c1cd01d52f81ab74a86493603ef9cb34ee38d))
+
 ## [0.2.1](https://github.com/yusufaf/wren-mail/compare/v0.2.0...v0.2.1) (2026-12-22)
 
 
