@@ -78,16 +78,14 @@ internal class FakePendingOpDao : PendingOpDao {
         ops.replaceAll { if (it.id == id) it.copy(attempts = it.attempts + 1) else it }
     }
 
-    override suspend fun insert(op: PendingOp) {
-        ops.add(op.copy(id = nextId++))
+    override suspend fun insert(op: PendingOp): Long {
+        val id = nextId++
+        ops.add(op.copy(id = id))
+        return id
     }
 
     override suspend fun delete(id: Long) {
         ops.removeAll { it.id == id }
-    }
-
-    override suspend fun deleteByUid(uid: String) {
-        ops.removeAll { it.uid == uid }
     }
 
     override suspend fun clear() {

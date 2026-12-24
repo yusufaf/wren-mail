@@ -66,10 +66,12 @@ class MailRepository(
     @Volatile
     private var refetchOwed = false
 
-    // One entry per uid with a live undo window: the delayed job that will
-    // commit the archive when it fires. Removal is the source of truth for
-    // "is this archive still undoable" — see [archive] and [undoArchive].
-    private val pendingArchiveTimers = ConcurrentHashMap<String, Job>()
+    private class PendingArchive(val opId: Long, val timer: Job)
+
+    // One entry per uid with a live undo window: the queued op, and the delayed
+    // job that will commit the archive when it fires. Removal is the source of
+    // truth for "is this archive still undoable" — see [archive] and [undoArchive].
+    private val pendingArchives = ConcurrentHashMap<String, PendingArchive>()
 
     val inbox: Flow<List<Envelope>> = inboxDao.envelopes().map { cached ->
         cached.map { Envelope(it.uid, it.sender, it.subject, it.date, it.unread, it.flagged) }
@@ -118,8 +120,8 @@ class MailRepository(
 
     /** Must be called under [mailboxLock]. */
     private suspend fun forgetMailbox() {
-        pendingArchiveTimers.values.forEach { it.cancel() }
-        pendingArchiveTimers.clear()
+        pendingArchives.values.forEach { it.timer.cancel() }
+        pendingArchives.clear()
         flushMutex = Mutex()
         refetchOwed = false
         clearSearch()
@@ -236,15 +238,15 @@ class MailRepository(
         }
         ifCurrent(account) {
             cancelPendingArchive(uid)
-            enqueue(
+            val opId = enqueue(
                 PendingOp(
                     uid = uid,
                     type = PendingOp.ARCHIVE,
                     notBeforeMs = now() + undoWindowMs,
                 ),
             )
-            lateinit var job: Job
-            job = scope.launch {
+            lateinit var pending: PendingArchive
+            val timer = scope.launch {
                 delay(undoWindowMs)
                 // NonCancellable: once the window has elapsed uncancelled, this
                 // must finish — a cancelled removal here would leave the op
@@ -252,7 +254,7 @@ class MailRepository(
                 withContext(NonCancellable) {
                     // Atomic: only the caller that wins this removal (this job,
                     // racing undoArchive) commits. The loser is a no-op.
-                    if (pendingArchiveTimers.remove(uid, job)) {
+                    if (pendingArchives.remove(uid, pending)) {
                         ifCurrent(account) {
                             inboxDao.remove(uid)
                             applyToSearchResults(PendingOp(uid = uid, type = PendingOp.ARCHIVE))
@@ -261,15 +263,17 @@ class MailRepository(
                     }
                 }
             }
-            pendingArchiveTimers[uid] = job
+            pending = PendingArchive(opId, timer)
+            pendingArchives[uid] = pending
         }
     }
 
     /** Returns false if the undo window already closed (or there wasn't one). */
     fun undoArchive(account: Account, uid: String): Boolean {
-        val job = pendingArchiveTimers.remove(uid) ?: return false
-        job.cancel()
-        scope.launch { ifCurrent(account) { pendingOpDao.deleteByUid(uid) } }
+        val pending = pendingArchives.remove(uid) ?: return false
+        pending.timer.cancel()
+        // By id: by the time this runs, a newer archive may be queued for the message.
+        scope.launch { ifCurrent(account) { pendingOpDao.delete(pending.opId) } }
         return true
     }
 
@@ -312,11 +316,13 @@ class MailRepository(
      * Queues [op], dropping what it makes moot: any parked op for the message
      * (acting on it again is the user's answer to the failure) and any queued
      * op it [supersedes]. Inserts first, so a crash can't lose the action.
+     * Returns the queued op's id.
      */
-    private suspend fun enqueue(op: PendingOp) {
+    private suspend fun enqueue(op: PendingOp): Long {
         val earlier = pendingOpDao.forUid(op.uid)
-        pendingOpDao.insert(op)
+        val id = pendingOpDao.insert(op)
         earlier.filter { it.isParked || op.supersedes(it) }.forEach { pendingOpDao.delete(it.id) }
+        return id
     }
 
     private fun applyToSearchResults(op: PendingOp) {
@@ -330,13 +336,13 @@ class MailRepository(
      * A pending archive is still just a row sitting in the list — any other
      * triage action taken on it (delete, flag, mark unread, or archiving it
      * again) should win outright rather than race the undo window. Cancels
-     * the timer and drops the queued op; a no-op if there is no pending
-     * archive for [uid].
+     * the timer and drops the queued archive, leaving other ops for [uid]
+     * queued; a no-op if there is no pending archive.
      */
     private suspend fun cancelPendingArchive(uid: String) {
-        val job = pendingArchiveTimers.remove(uid) ?: return
-        job.cancel()
-        pendingOpDao.deleteByUid(uid)
+        val pending = pendingArchives.remove(uid) ?: return
+        pending.timer.cancel()
+        pendingOpDao.delete(pending.opId)
     }
 
     /**
