@@ -118,6 +118,67 @@ class MailRepositoryAccountTest {
     }
 
     @Test
+    fun `an op sent for the old account doesn't change the new account's fetch`() = runTest {
+        val repository = repositoryWithOldAccount()
+        val sendGate = CompletableDeferred<Unit>()
+        mail.onAttempt = { sendGate.await() }
+        val delete = launch { repository.delete(OLD, "1") }
+        runCurrent()
+        repository.saveAccount(store, NEW)
+        val fetchGate = CompletableDeferred<Unit>()
+        mail.onFetch = { fetchGate.await() }
+        mail.inbox = listOf(envelope("1"))
+        val refresh = launch { repository.refresh(NEW) }
+        runCurrent()
+
+        sendGate.complete(Unit)
+        delete.join()
+        fetchGate.complete(Unit)
+        refresh.join()
+
+        assertEquals(setOf("1"), inboxDao.rows.keys)
+    }
+
+    @Test
+    fun `an op sent for another account doesn't change a fetch that outlives two switches`() = runTest {
+        val repository = repositoryWithOldAccount()
+        val gate = CompletableDeferred<Unit>()
+        mail.onFetch = { gate.await() }
+        mail.inbox = listOf(envelope("1"))
+        val refresh = launch { repository.refresh(OLD) }
+        runCurrent()
+
+        repository.saveAccount(store, NEW)
+        repository.delete(NEW, "1")
+        repository.saveAccount(store, OLD)
+        gate.complete(Unit)
+        refresh.join()
+
+        assertEquals(setOf("1"), inboxDao.rows.keys)
+    }
+
+    @Test
+    fun `an op sent after switching back applies to a fetch from before the switch`() = runTest {
+        val repository = repositoryWithOldAccount()
+        val gate = CompletableDeferred<Unit>()
+        mail.onFetch = { gate.await() }
+        mail.inbox = listOf(envelope("1"))
+        val refresh = launch { repository.refresh(OLD) }
+        runCurrent()
+
+        // A new password is still the same mailbox.
+        val back = OLD.copy(password = "new")
+        repository.saveAccount(store, NEW)
+        repository.saveAccount(store, back)
+        repository.delete(back, "1")
+        assertEquals(listOf("1"), mail.deleted)
+        gate.complete(Unit)
+        refresh.join()
+
+        assertTrue(inboxDao.rows.isEmpty())
+    }
+
+    @Test
     fun `calls still holding the old account don't touch the new one`() = runTest {
         val repository = repositoryWithOldAccount()
         repository.saveAccount(store, NEW)

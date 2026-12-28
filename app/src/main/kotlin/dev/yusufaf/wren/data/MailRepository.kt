@@ -8,6 +8,7 @@ import dev.yusufaf.wren.mailkit.MessageDetail
 import dev.yusufaf.wren.mailkit.isConnectionLevel
 import dev.yusufaf.wren.mailkit.isLoginRejection
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -65,6 +66,17 @@ class MailRepository(
     // has it. Outlives the flush, which can lose the connection before fetching.
     @Volatile
     private var refetchOwed = false
+
+    // The changes the server accepted for [account]'s mailbox while one inbox
+    // fetch runs, in order. Its list may be older than they are, and they are no
+    // longer in the queue.
+    private class InboxFetch(val account: Account) {
+        val accepted = CopyOnWriteArrayList<PendingOp>()
+    }
+
+    // One entry per fetch in flight: a refresh, the sync worker and the refetch
+    // after parking an op can overlap.
+    private val inboxFetches = ConcurrentHashMap.newKeySet<InboxFetch>()
 
     private class PendingArchive(val opId: Long, val timer: Job)
 
@@ -143,13 +155,14 @@ class MailRepository(
 
     /**
      * Flushes pending ops, then replaces the cache with the live inbox, with
-     * any op still queued re-applied on top so an action that hasn't reached
-     * the server yet doesn't visibly revert. A failed flush leaves its ops
-     * queued for the next sync and doesn't stop the fetch, unless the server
-     * rejected the login: the fetch would log in with the same credentials,
-     * and each failed attempt counts toward a provider lockout. Throws when
-     * the inbox fetch fails or the login was rejected. Does nothing if
-     * [account] is no longer the saved mailbox.
+     * any op still queued, or accepted by the server while the fetch ran,
+     * re-applied on top so an action the fetched list doesn't include yet
+     * doesn't visibly revert. A failed flush leaves its ops queued for the next
+     * sync and doesn't stop the fetch, unless the server rejected the login:
+     * the fetch would log in with the same credentials, and each failed attempt
+     * counts toward a provider lockout. Throws when the inbox fetch fails or
+     * the login was rejected. Does nothing if [account] is no longer the saved
+     * mailbox.
      */
     suspend fun refresh(account: Account) {
         try {
@@ -168,20 +181,39 @@ class MailRepository(
         // Cleared before the fetch, so an op parked while it runs still gets its own.
         val owed = refetchOwed
         refetchOwed = false
-        val fetched = try {
-            mailService.fetchInbox(account)
-        } catch (e: Throwable) {
-            if (owed) refetchOwed = true
-            throw e
+        val fetch = InboxFetch(account)
+        inboxFetches.add(fetch)
+        try {
+            val fetched = try {
+                mailService.fetchInbox(account)
+            } catch (e: Throwable) {
+                if (owed) refetchOwed = true
+                throw e
+            }
+            ifCurrent(account) {
+                // Read after the fetch, so an op queued while it ran is still applied,
+                // and before fetch.accepted, so one sent meanwhile is in at least one.
+                val queued = pendingOpDao.due(now())
+                val envelopes = fetched.withQueuedOps(fetch.accepted + queued)
+                inboxDao.replaceAll(
+                    envelopes.mapIndexed { index, e ->
+                        CachedEnvelope(e.uid, e.sender, e.subject, e.date, e.unread, e.flagged, index)
+                    },
+                )
+            }
+        } finally {
+            inboxFetches.remove(fetch)
         }
-        ifCurrent(account) {
-            // Read after the fetch, so an op queued while it ran is still applied.
-            val envelopes = fetched.withQueuedOps(pendingOpDao.due(now()))
-            inboxDao.replaceAll(
-                envelopes.mapIndexed { index, e ->
-                    CachedEnvelope(e.uid, e.sender, e.subject, e.date, e.unread, e.flagged, index)
-                },
-            )
+    }
+
+    /**
+     * Keeps [op], which the server just accepted for [account], applied to every
+     * fetch of the same mailbox in flight, even if another one is current now:
+     * the user can switch back before the fetch ends.
+     */
+    private fun recordAccepted(account: Account, op: PendingOp) {
+        inboxFetches.forEach { fetch ->
+            if (fetch.account.isSameMailbox(account.host, account.username)) fetch.accepted.add(op)
         }
     }
 
@@ -210,9 +242,11 @@ class MailRepository(
     /** Live fetch (no body cache in v1); mirrors the server-side mark-read into the cache. */
     suspend fun fetchMessage(account: Account, uid: String): MessageDetail {
         val detail = mailService.fetchMessage(account, uid)
+        val seen = PendingOp(uid = uid, type = PendingOp.SET_SEEN, value = true)
+        recordAccepted(account, seen)
         ifCurrent(account) {
             inboxDao.setUnread(uid, false)
-            applyToSearchResults(PendingOp(uid = uid, type = PendingOp.SET_SEEN, value = true))
+            applyToSearchResults(seen)
         }
         return detail
     }
@@ -392,6 +426,8 @@ class MailRepository(
                     continue
                 }
                 // Outside the try, so a database failure is never taken for a server rejection.
+                // Recorded before it leaves the queue, so a fetch that ends now finds it in one or the other.
+                recordAccepted(account, op)
                 pendingOpDao.delete(op.id)
             }
         }
