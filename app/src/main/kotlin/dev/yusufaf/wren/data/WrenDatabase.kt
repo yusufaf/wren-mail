@@ -112,14 +112,12 @@ interface PendingOpDao {
     @Query("UPDATE pending_ops SET attempts = attempts + 1 WHERE id = :id")
     suspend fun recordRejection(id: Long)
 
+    /** Returns the new row's id. */
     @Insert
-    suspend fun insert(op: PendingOp)
+    suspend fun insert(op: PendingOp): Long
 
     @Query("DELETE FROM pending_ops WHERE id = :id")
     suspend fun delete(id: Long)
-
-    @Query("DELETE FROM pending_ops WHERE uid = :uid")
-    suspend fun deleteByUid(uid: String)
 
     @Query("DELETE FROM pending_ops")
     suspend fun clear()
