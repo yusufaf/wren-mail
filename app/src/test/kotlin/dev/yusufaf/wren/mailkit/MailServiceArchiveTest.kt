@@ -1,6 +1,7 @@
 package dev.yusufaf.wren.mailkit
 
 import com.fsck.k9.mail.store.imap.FolderListItem
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -9,6 +10,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import net.thunderbird.core.common.exception.MessagingException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -152,12 +154,12 @@ class MailServiceArchiveTest {
     }
 
     @Test
-    fun `archives to the All folder when nothing is marked Archive`() = runBlocking {
+    fun `archives to the All folder on Gmail`() = runBlocking {
         val moved = CopyOnWriteArrayList<String>()
         val factory = recordingMoves(
             moved,
             listOf(listed("[Gmail]/Sent Mail", "\\Sent"), listed(ALL_MAIL, "\\HasNoChildren", "\\All")),
-        )
+        ) { store -> store.capabilities = setOf("X-GM-EXT-1") }
         val service = MailService(FakeSocketFactory, factory)
 
         service.archiveMessage(TEST_ACCOUNT, "1")
@@ -169,10 +171,24 @@ class MailServiceArchiveTest {
     }
 
     @Test
+    fun `ignores the All folder on a server that is not Gmail`() = runBlocking {
+        val moved = CopyOnWriteArrayList<String>()
+        val factory = recordingMoves(moved, listOf(listed("Virtual/All", "\\All"), listed(ARCHIVE)))
+        val service = MailService(FakeSocketFactory, factory)
+
+        service.archiveMessage(TEST_ACCOUNT, "1")
+
+        assertEquals(listOf(ARCHIVE), moved)
+        assertEquals(0, factory.stores.single().script(ARCHIVE).createCalls.get())
+    }
+
+    @Test
     fun `prefers the Archive folder over the All folder`() = runBlocking {
         val moved = CopyOnWriteArrayList<String>()
         // \All listed first, so list order can't explain the choice.
-        val factory = recordingMoves(moved, listOf(listed(ALL_MAIL, "\\All"), listed("Archive.2026", "\\Archive")))
+        val factory = recordingMoves(moved, listOf(listed(ALL_MAIL, "\\All"), listed("Archive.2026", "\\Archive"))) { store ->
+            store.capabilities = setOf("X-GM-EXT-1")
+        }
         val service = MailService(FakeSocketFactory, factory)
 
         service.archiveMessage(TEST_ACCOUNT, "1")
@@ -258,6 +274,47 @@ class MailServiceArchiveTest {
 
         assertEquals(2, store.getFoldersCalls.get())
         assertEquals(listOf("Archiv"), moved)
+    }
+
+    @Test
+    fun `a rejected folder list counts against the archive, not the connection`() {
+        val failure = archiveFailureWhenListFails(
+            MessagingException("Unable to get folder list.", MessagingException("Command: LIST; response: NO", true)),
+        )
+
+        assertFalse(failure.isConnectionLevel())
+    }
+
+    @Test
+    fun `a login rejected while listing folders stays a login rejection`() {
+        val failure = archiveFailureWhenListFails(
+            MessagingException(
+                "Unable to get folder list.",
+                MessagingException("Command: *sensitive*; response: NO [UNAVAILABLE]", true),
+            ),
+        )
+
+        assertTrue(failure.isLoginRejection())
+        assertTrue(failure.isConnectionLevel())
+    }
+
+    @Test
+    fun `a connection lost while listing folders stays connection-level`() {
+        val failure = archiveFailureWhenListFails(
+            MessagingException("Unable to get folder list.", IOException("Connection reset")),
+        )
+
+        assertTrue(failure.isConnectionLevel())
+    }
+
+    /** [error] is worded and wrapped as `RealImapStore.getFolders` does it. */
+    private fun archiveFailureWhenListFails(error: MessagingException): Throwable = runBlocking {
+        val factory = recordingMoves(CopyOnWriteArrayList(), emptyList()) { store ->
+            store.onGetFolders = { throw error }
+        }
+        val service = MailService(FakeSocketFactory, factory)
+
+        checkNotNull(runCatching { service.archiveMessage(TEST_ACCOUNT, "1") }.exceptionOrNull())
     }
 
     private fun recordingMoves(

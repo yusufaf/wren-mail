@@ -255,11 +255,26 @@ class MailService(
      */
     private fun archiveTargetFor(store: ImapStore): ArchiveTarget {
         resolvedArchive.get()?.let { if (it.store === store) return it }
-        val serverId = findArchiveFolder(store.getFolders()) ?: ARCHIVE_FOLDER.also {
-            val folder = store.getFolder(it)
-            if (!folder.exists()) folder.create()
-        }
+        val serverId = findArchiveFolder(listFolders(store), isGmail = { store.hasCapability(GMAIL_CAPABILITY) })
+            ?: ARCHIVE_FOLDER.also {
+                val folder = store.getFolder(it)
+                if (!folder.exists()) folder.create()
+            }
         return ArchiveTarget(store, serverId).also(resolvedArchive::set)
+    }
+
+    /**
+     * `getFolders` wraps every failure as a non-permanent MessagingException,
+     * which makes a server's NO to LIST look like a lost connection and stall
+     * the whole queue (see [isConnectionLevel]). Rethrows the server's own
+     * answer instead, whose message [isLoginRejection] also relies on.
+     */
+    private fun listFolders(store: ImapStore): List<FolderListItem> {
+        try {
+            return store.getFolders()
+        } catch (e: MessagingException) {
+            throw (e.cause as? MessagingException)?.takeIf { it.isPermanentFailure } ?: e
+        }
     }
 
     /**
@@ -427,15 +442,17 @@ class MailService(
 
 private const val ARCHIVE_ATTRIBUTE = "\\Archive"
 private const val ALL_ATTRIBUTE = "\\All"
+private const val GMAIL_CAPABILITY = "X-GM-EXT-1"
 
 /**
  * The server's archive folder per RFC 6154 SPECIAL-USE: the first folder
- * marked `\Archive`, else the first marked `\All` (Gmail's All Mail, which
- * marks no `\Archive`), else null when the server marks neither.
+ * marked `\Archive`, else on Gmail the first marked `\All` (All Mail; Gmail
+ * marks no `\Archive`), else null. Elsewhere `\All` is often a virtual folder
+ * that can't be moved into. [isGmail] is only asked when the answer matters.
  */
-internal fun findArchiveFolder(folders: List<FolderListItem>): String? {
+internal fun findArchiveFolder(folders: List<FolderListItem>, isGmail: () -> Boolean): String? {
     fun marked(attribute: String) = folders.firstOrNull { folder ->
         folder.attributes.any { it.equals(attribute, ignoreCase = true) }
     }
-    return (marked(ARCHIVE_ATTRIBUTE) ?: marked(ALL_ATTRIBUTE))?.serverId
+    return (marked(ARCHIVE_ATTRIBUTE) ?: marked(ALL_ATTRIBUTE)?.takeIf { isGmail() })?.serverId
 }

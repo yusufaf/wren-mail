@@ -125,6 +125,16 @@ internal open class RealImapStore(
         }
     }
 
+    // Wren patch: see ImapStore.hasCapability. Opens the connection if it isn't open yet.
+    override fun hasCapability(capability: String): Boolean {
+        val connection = getConnection()
+        return try {
+            connection.hasCapability(capability)
+        } finally {
+            releaseConnection(connection)
+        }
+    }
+
     private fun limitToSubscribedFolders(
         folders: List<FolderListItem>,
         subscribedFolders: List<FolderListItem>,

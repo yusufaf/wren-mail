@@ -3,6 +3,7 @@ package com.fsck.k9.mail.store.imap
 import com.fsck.k9.mail.ServerSettings
 import com.fsck.k9.mail.oauth.OAuth2TokenProvider
 import com.fsck.k9.mail.ssl.TrustedSocketFactory
+import java.io.IOException
 import net.thunderbird.core.common.exception.MessagingException
 
 interface ImapStore {
@@ -18,6 +19,10 @@ interface ImapStore {
 
     @Throws(MessagingException::class)
     fun getFolders(): List<FolderListItem>
+
+    // Wren patch: lets Wren recognise Gmail before trusting \All; see mail/NOTICE.md.
+    @Throws(MessagingException::class, IOException::class)
+    fun hasCapability(capability: String): Boolean
 
     fun closeAllConnections()
 

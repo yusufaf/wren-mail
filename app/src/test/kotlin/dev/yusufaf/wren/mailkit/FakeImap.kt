@@ -259,6 +259,11 @@ internal class FakeImapStore : ImapStore {
         return listedFolders
     }
 
+    @Volatile
+    var capabilities: Set<String> = emptySet()
+
+    override fun hasCapability(capability: String): Boolean = capability in capabilities
+
     override fun fetchImapPrefix() = Unit
 }
 
