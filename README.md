@@ -50,8 +50,9 @@ Wren signs in with an IMAP username and an app password, entered on the watch.
     to Trash, change that setting in Gmail's Forwarding and POP/IMAP settings.
   - Archive moves the message to the folder the server marks as its archive.
     On Gmail that is All Mail, so the message leaves the inbox the way Gmail's
-    own Archive button does. If the server marks no archive folder, Wren uses a
-    folder named `Archive` and creates it when it is missing.
+    own Archive button does. If the server marks no archive folder, or All Mail
+    is hidden from IMAP in Gmail's label settings, Wren uses a folder named
+    `Archive` and creates it when it is missing.
 - Self-hosted servers, including ones with a self-signed certificate
 
 **Not supported:** Outlook.com, Hotmail and Live addresses, and Microsoft 365
