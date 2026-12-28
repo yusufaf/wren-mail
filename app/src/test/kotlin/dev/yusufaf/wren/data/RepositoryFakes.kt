@@ -10,6 +10,7 @@ import dev.yusufaf.wren.mailkit.MessageDetail
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.currentTime
 
@@ -64,18 +65,31 @@ internal class FakePendingOpDao : PendingOpDao {
     val ops = mutableListOf<PendingOp>()
 
     override suspend fun due(now: Long): List<PendingOp> =
-        ops.filter { it.notBeforeMs <= now }.sortedBy { it.id }
+        ops.filter { it.notBeforeMs <= now && it.attempts < PendingOp.MAX_ATTEMPTS }.sortedBy { it.id }
 
-    override suspend fun insert(op: PendingOp) {
-        ops.add(op.copy(id = nextId++))
+    override fun parked(): Flow<List<PendingOp>> = flow {
+        emit(ops.filter { it.attempts >= PendingOp.MAX_ATTEMPTS }.sortedBy { it.id })
+    }
+
+    override suspend fun forUid(uid: String): List<PendingOp> =
+        ops.filter { it.uid == uid }.sortedBy { it.id }
+
+    override suspend fun recordRejection(id: Long) {
+        ops.replaceAll { if (it.id == id) it.copy(attempts = it.attempts + 1) else it }
+    }
+
+    override suspend fun insert(op: PendingOp): Long {
+        val id = nextId++
+        ops.add(op.copy(id = id))
+        return id
     }
 
     override suspend fun delete(id: Long) {
         ops.removeAll { it.id == id }
     }
 
-    override suspend fun deleteByUid(uid: String) {
-        ops.removeAll { it.uid == uid }
+    override suspend fun clear() {
+        ops.clear()
     }
 }
 
@@ -93,44 +107,56 @@ internal class FakeMailOperations : MailOperations {
     val failures = mutableMapOf<String, Throwable>()
     val attempted = mutableListOf<String>()
 
+    /** The account of each entry in [attempted]. */
+    val attemptedBy = mutableListOf<Account>()
+    var onAttempt: suspend (Account) -> Unit = {}
+
     var inbox: List<Envelope> = emptyList()
     var fetchFailure: Throwable? = null
     var fetchCalls = 0
+    var onFetch: suspend (Account) -> Unit = {}
+    var onSearch: suspend (String) -> List<Envelope> = { emptyList() }
 
     override suspend fun checkSettings(account: Account) = Unit
     override suspend fun releaseConnections() = Unit
 
     override suspend fun fetchInbox(account: Account, limit: Int): List<Envelope> {
         fetchCalls++
+        onFetch(account)
         fetchFailure?.let { throw it }
         return inbox
     }
 
+    override suspend fun searchInbox(account: Account, query: String, limit: Int): List<Envelope> =
+        onSearch(query)
+
     override suspend fun fetchMessage(account: Account, uid: String): MessageDetail =
-        error("not exercised by these tests")
+        MessageDetail(uid, "sender", "subject", "date", "body", flagged = false)
 
     override suspend fun setUnread(account: Account, uid: String, unread: Boolean) {
-        attempt(uid)
+        attempt(account, uid)
         this.unread.add(uid to unread)
     }
 
     override suspend fun setFlagged(account: Account, uid: String, flagged: Boolean) {
-        attempt(uid)
+        attempt(account, uid)
         this.flagged.add(uid to flagged)
     }
 
     override suspend fun deleteMessage(account: Account, uid: String) {
-        attempt(uid)
+        attempt(account, uid)
         deleted.add(uid)
     }
 
     override suspend fun archiveMessage(account: Account, uid: String) {
-        attempt(uid)
+        attempt(account, uid)
         archived.add(uid)
     }
 
-    private fun attempt(uid: String) {
+    private suspend fun attempt(account: Account, uid: String) {
         attempted.add(uid)
+        attemptedBy.add(account)
+        onAttempt(account)
         failures[uid]?.let { throw it }
     }
 }

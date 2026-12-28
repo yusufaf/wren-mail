@@ -4,9 +4,11 @@ import com.fsck.k9.mail.AuthType
 import com.fsck.k9.mail.FetchProfile
 import com.fsck.k9.mail.ServerSettings
 import com.fsck.k9.mail.ssl.TrustedSocketFactory
+import com.fsck.k9.mail.store.imap.FetchListener
 import com.fsck.k9.mail.store.imap.FolderListItem
 import com.fsck.k9.mail.store.imap.ImapClientInfo
 import com.fsck.k9.mail.store.imap.ImapFolder
+import com.fsck.k9.mail.store.imap.ImapMessage
 import com.fsck.k9.mail.store.imap.ImapStore
 import com.fsck.k9.mail.store.imap.ImapStoreConfig
 import com.fsck.k9.mail.store.imap.ImapStoreFactory
@@ -18,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import net.thunderbird.core.common.exception.MessagingException
 import net.thunderbird.core.common.mail.Flag
 
 data class Envelope(
@@ -38,6 +41,10 @@ data class MessageDetail(
     val flagged: Boolean,
 )
 
+/** The server returned nothing for a message, which is how IMAP answers for one that was deleted or moved. */
+class MessageNotFoundException :
+    MessagingException("Couldn't load this message. It may have been deleted or moved.", true)
+
 /**
  * The subset of [MailService] that [dev.yusufaf.wren.data.MailRepository] calls
  * against a live server. Extracted so repository tests can fake the network
@@ -48,6 +55,9 @@ interface MailOperations {
     suspend fun checkSettings(account: Account)
     suspend fun releaseConnections()
     suspend fun fetchInbox(account: Account, limit: Int = 50): List<Envelope>
+    /** Newest first. Matches [query] against subject, sender and recipients across the whole inbox. */
+    suspend fun searchInbox(account: Account, query: String, limit: Int = 50): List<Envelope>
+    /** Throws [MessageNotFoundException] when the server returns nothing for [uid]. */
     suspend fun fetchMessage(account: Account, uid: String): MessageDetail
     suspend fun setUnread(account: Account, uid: String, unread: Boolean)
     suspend fun setFlagged(account: Account, uid: String, flagged: Boolean)
@@ -119,23 +129,43 @@ class MailService(
             if (count == 0) return@withInbox emptyList()
 
             val messages = folder.getMessages(maxOf(1, count - limit + 1), count, null, null)
-            val profile = FetchProfile().apply {
-                add(FetchProfile.Item.ENVELOPE)
-                add(FetchProfile.Item.FLAGS)
-            }
-            folder.fetch(messages, profile, null, MAX_DOWNLOAD_SIZE)
+            // getMessages() returns UIDs in descending order, so this is already newest first.
+            fetchEnvelopes(folder, messages)
+        }
+    }
 
-            val dateFormat = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-            messages.map { message ->
-                Envelope(
-                    uid = message.uid,
-                    sender = message.senderDisplayName(),
-                    subject = message.subject ?: "(no subject)",
-                    date = message.sentDate?.let(dateFormat::format) ?: "",
-                    unread = !message.isSet(Flag.SEEN),
-                    flagged = message.isSet(Flag.FLAGGED),
-                )
-            }.asReversed()
+    override suspend fun searchInbox(account: Account, query: String, limit: Int): List<Envelope> {
+        // A line break inside the quoted search string would end the IMAP command early.
+        val cleaned = cleanSearchQuery(query) ?: return emptyList()
+        return withInbox(account, OpenMode.READ_ONLY) { folder ->
+            // search() returns UIDs in descending order, so the first ones are the newest.
+            val matches = folder.search(
+                queryString = cleaned,
+                requiredFlags = null,
+                forbiddenFlags = setOf(Flag.DELETED),
+                performFullTextSearch = false,
+            ).take(limit)
+            if (matches.isEmpty()) emptyList() else fetchEnvelopes(folder, matches)
+        }
+    }
+
+    private fun fetchEnvelopes(folder: ImapFolder, messages: List<ImapMessage>): List<Envelope> {
+        val profile = FetchProfile().apply {
+            add(FetchProfile.Item.ENVELOPE)
+            add(FetchProfile.Item.FLAGS)
+        }
+        folder.fetch(messages, profile, null, MAX_DOWNLOAD_SIZE)
+
+        val dateFormat = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+        return messages.map { message ->
+            Envelope(
+                uid = message.uid,
+                sender = message.senderDisplayName(),
+                subject = message.subject ?: "(no subject)",
+                date = message.sentDate?.let(dateFormat::format) ?: "",
+                unread = !message.isSet(Flag.SEEN),
+                flagged = message.isSet(Flag.FLAGGED),
+            )
         }
     }
 
@@ -143,18 +173,26 @@ class MailService(
      * Fetches the plain-text body and marks the message as read. Uses
      * BODY_SANE (capped at [MAX_DOWNLOAD_SIZE]) rather than BODY, which is
      * the only fetch item the server actually honors maxDownloadSize for —
-     * BODY pulls the whole RFC822 message uncapped over the radio. Envelope,
-     * flags and body are fetched in one round trip.
+     * BODY pulls the whole RFC822 message uncapped over the radio. Flags and
+     * body (headers included) are fetched in one round trip.
      */
     override suspend fun fetchMessage(account: Account, uid: String): MessageDetail {
         return withInbox(account, OpenMode.READ_WRITE) { folder ->
             val message = folder.getMessage(uid)
+            // No ENVELOPE: BODY_SANE already includes the headers, and each part of the response is
+            // parsed over the last, so headers arriving after the body would wipe it.
             val profile = FetchProfile().apply {
-                add(FetchProfile.Item.ENVELOPE)
                 add(FetchProfile.Item.FLAGS)
                 add(FetchProfile.Item.BODY_SANE)
             }
-            folder.fetch(listOf(message), profile, null, MAX_DOWNLOAD_SIZE)
+            var found = false
+            val listener = object : FetchListener {
+                override fun onFetchResponse(message: ImapMessage, isFirstResponse: Boolean) {
+                    found = true
+                }
+            }
+            folder.fetch(listOf(message), profile, listener, MAX_DOWNLOAD_SIZE)
+            if (!found) throw MessageNotFoundException()
 
             folder.setFlags(listOf(message), setOf(Flag.SEEN), true)
 

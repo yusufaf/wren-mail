@@ -95,9 +95,26 @@ internal class FolderScript(val name: String) {
     @Volatile
     var onOpen: (OpenMode) -> Unit = {}
 
+    /** What [FakeImapFolder.getMessages] returns; like the real folder, in descending UID order. */
+    @Volatile
+    var inboxUids: List<String> = emptyList()
+
+    /** What [FakeImapFolder.search] returns; like the real folder, in descending UID order. */
+    @Volatile
+    var searchMatches: List<String> = emptyList()
+    val searches = CopyOnWriteArrayList<SearchCall>()
+    val fetchedUids = CopyOnWriteArrayList<String>()
+
     @Volatile
     var onMove: (ImapFolder) -> Unit = {}
 }
+
+internal data class SearchCall(
+    val query: String?,
+    val forbiddenFlags: Set<Flag>?,
+    val fullText: Boolean,
+    val mode: OpenMode?,
+)
 
 internal class FakeImapFolder(private val script: FolderScript) : ImapFolder {
     override val serverId: String get() = script.name
@@ -151,14 +168,16 @@ internal class FakeImapFolder(private val script: FolderScript) : ImapFolder {
         end: Int,
         earliestDate: Date?,
         listener: MessageRetrievalListener<ImapMessage>?,
-    ): List<ImapMessage> = emptyList()
+    ): List<ImapMessage> = script.inboxUids.map(::ImapMessage)
 
     override fun fetch(
         messages: List<ImapMessage>,
         fetchProfile: FetchProfile,
         listener: FetchListener?,
         maxDownloadSize: Int,
-    ) = Unit
+    ) {
+        script.fetchedUids += messages.map { it.uid }
+    }
 
     // Unused by MailService. Fail loudly rather than return a plausible lie:
     // a test that trips one of these is testing something this fake does not
@@ -182,7 +201,10 @@ internal class FakeImapFolder(private val script: FolderScript) : ImapFolder {
         requiredFlags: Set<Flag>?,
         forbiddenFlags: Set<Flag>?,
         performFullTextSearch: Boolean,
-    ): List<ImapMessage> = unsupported("search")
+    ): List<ImapMessage> {
+        script.searches += SearchCall(queryString, forbiddenFlags, performFullTextSearch, mode)
+        return script.searchMatches.map(::ImapMessage)
+    }
 
     override fun appendMessages(messages: List<Message>): Map<String, String>? = unsupported("appendMessages")
 

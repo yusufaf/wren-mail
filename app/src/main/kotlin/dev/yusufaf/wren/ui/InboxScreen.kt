@@ -46,6 +46,7 @@ import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import androidx.wear.compose.material3.rememberRevealState
+import dev.yusufaf.wren.data.PendingOp
 import dev.yusufaf.wren.mailkit.ConnectionFailure
 import dev.yusufaf.wren.mailkit.Envelope
 import kotlinx.coroutines.launch
@@ -61,6 +62,8 @@ data class InboxState(
     val error: String?,
     /** Set when [error] came from an untrusted server certificate the user can review. */
     val untrustedCertificate: ConnectionFailure.UntrustedCertificate? = null,
+    /** Actions the server kept rejecting, by message uid. */
+    val failedActions: Map<String, PendingOp> = emptyMap(),
 )
 
 @Composable
@@ -68,6 +71,7 @@ fun InboxScreen(
     state: InboxState,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
+    onSearch: (String) -> Unit,
     onOpenMessage: (String) -> Unit,
     onArchive: (String) -> Unit,
     onUndoArchive: (String) -> Unit,
@@ -80,6 +84,7 @@ fun InboxScreen(
     val transformationSpec = rememberTransformationSpec()
     var actionsFor by remember { mutableStateOf<Envelope?>(null) }
     var reviewingCertificate by remember { mutableStateOf(false) }
+    val searchInput = rememberTextInputLauncher("Search inbox", onSearch)
 
     ScreenScaffold(scrollState = listState) { contentPadding ->
         TransformingLazyColumn(
@@ -101,6 +106,9 @@ fun InboxScreen(
                     Text("Inbox")
                 }
             }
+            item {
+                ActionRow("Search", transformationSpec, searchInput)
+            }
             val envelopes = state.envelopes
             when {
                 envelopes == null || (envelopes.isEmpty() && state.refreshing) -> item {
@@ -121,6 +129,7 @@ fun InboxScreen(
                     items(envelopes, key = { it.uid }) { envelope ->
                         EnvelopeCard(
                             envelope = envelope,
+                            failedAction = state.failedActions[envelope.uid],
                             transformationSpec = transformationSpec,
                             listState = listState,
                             onClick = { onOpenMessage(envelope.uid) },
@@ -164,8 +173,9 @@ fun InboxScreen(
 }
 
 @Composable
-private fun TransformingLazyColumnItemScope.EnvelopeCard(
+internal fun TransformingLazyColumnItemScope.EnvelopeCard(
     envelope: Envelope,
+    failedAction: PendingOp?,
     transformationSpec: TransformationSpec,
     listState: TransformingLazyColumnState,
     onClick: () -> Unit,
@@ -248,8 +258,22 @@ private fun TransformingLazyColumnItemScope.EnvelopeCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            failedAction?.let {
+                Text(
+                    text = failedActionText(it),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
     }
+}
+
+internal fun failedActionText(op: PendingOp): String = when (op.type) {
+    PendingOp.ARCHIVE -> "Couldn't archive"
+    PendingOp.DELETE -> "Couldn't delete"
+    PendingOp.SET_FLAGGED -> if (op.value) "Couldn't flag" else "Couldn't unflag"
+    else -> if (op.value) "Couldn't mark read" else "Couldn't mark unread"
 }
 
 /**
@@ -258,7 +282,7 @@ private fun TransformingLazyColumnItemScope.EnvelopeCard(
  * catch-all for the four actions two swipe slots can't hold.
  */
 @Composable
-private fun MessageActionsDialog(
+internal fun MessageActionsDialog(
     envelope: Envelope?,
     onDismiss: () -> Unit,
     onOpen: (Envelope) -> Unit,
@@ -317,7 +341,7 @@ private fun MessageActionsDialog(
 }
 
 @Composable
-private fun TransformingLazyColumnItemScope.MessageCard(
+internal fun TransformingLazyColumnItemScope.MessageCard(
     text: String,
     transformationSpec: TransformationSpec,
 ) {
@@ -338,7 +362,7 @@ private fun TransformingLazyColumnItemScope.MessageCard(
 }
 
 @Composable
-private fun TransformingLazyColumnItemScope.ActionRow(
+internal fun TransformingLazyColumnItemScope.ActionRow(
     label: String,
     transformationSpec: TransformationSpec,
     onClick: () -> Unit,

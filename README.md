@@ -20,6 +20,7 @@ are tested on a Galaxy Watch 4 against a real Gmail account. What works today:
 - Reading messages as plain text (HTML-only mail is converted to text)
 - Archive, delete, flag and mark read/unread, from the message or by swiping or
   long-pressing an inbox row. Actions that fail offline are queued and retried.
+  If the server keeps refusing one, the message comes back marked with what failed.
 - A minified, signed release build
 
 ## Why
@@ -69,7 +70,10 @@ These are left out on purpose for the first release:
 - Push (IMAP IDLE): new mail arrives with the next background sync
 - Folders other than the inbox. Archive moves mail to the server's archive
   folder (see above).
-- Older mail: the inbox shows only the 50 most recent messages
+- Browsing older mail: the inbox shows only the 50 most recent messages. Search
+  covers the whole inbox (subject, sender and recipients, not message text),
+  shows the 50 newest matches and needs a connection. Archived mail isn't
+  searched.
 - Offline reading: message bodies aren't cached, so opening one needs a
   connection
 
