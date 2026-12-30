@@ -100,11 +100,11 @@ class MailRepositoryRefreshTest {
         val (newerGate, newer) = startRefresh(repository)
 
         repository.delete(TEST_ACCOUNT, "1")
-        newerGate.complete(Unit)
-        newer.join()
-        assertEquals(setOf("2"), inboxDao.rows.keys)
         olderGate.complete(Unit)
         older.join()
+        assertEquals(setOf("2"), inboxDao.rows.keys)
+        newerGate.complete(Unit)
+        newer.join()
 
         assertEquals(setOf("2"), inboxDao.rows.keys)
     }
@@ -148,7 +148,7 @@ class MailRepositoryRefreshTest {
     fun `an action parked while the inbox is fetched isn't applied`() = runTest {
         val repository = newRepository(inboxDao, pendingOpDao, mail)
         val (gate, refresh) = startRefresh(repository)
-        mail.onFetch = {}
+        mail.onFetch = { throw IOException("offline") }
         mail.failures["1"] = MessagingException("NO [CANNOT] Mailbox is read-only", true)
 
         repository.delete(TEST_ACCOUNT, "1")
@@ -198,6 +198,53 @@ class MailRepositoryRefreshTest {
 
         assertTrue(pendingOpDao.ops.isEmpty())
         assertEquals(setOf("2"), inboxDao.rows.keys)
+    }
+
+    @Test
+    fun `an older list that arrives last doesn't replace a newer one`() = runTest {
+        val repository = newRepository(inboxDao, pendingOpDao, mail)
+        val gate = CompletableDeferred<Unit>()
+        mail.onListed = { gate.await() }
+        val older = launch { repository.refresh(TEST_ACCOUNT) }
+        runCurrent()
+        mail.onListed = {}
+        mail.inbox += envelope("3")
+        repository.refresh(TEST_ACCOUNT)
+
+        gate.complete(Unit)
+        older.join()
+
+        assertEquals(setOf("1", "2", "3"), inboxDao.rows.keys)
+    }
+
+    @Test
+    fun `a fetch that started first but opened the inbox last is written`() = runTest {
+        val repository = newRepository(inboxDao, pendingOpDao, mail)
+        val (gate, slowToConnect) = startRefresh(repository)
+        mail.onFetch = {}
+        repository.refresh(TEST_ACCOUNT)
+
+        mail.inbox += envelope("3")
+        gate.complete(Unit)
+        slowToConnect.join()
+
+        assertEquals(setOf("1", "2", "3"), inboxDao.rows.keys)
+    }
+
+    @Test
+    fun `an older list is still written when the newer fetch fails`() = runTest {
+        val repository = newRepository(inboxDao, pendingOpDao, mail)
+        val gate = CompletableDeferred<Unit>()
+        mail.onListed = { gate.await() }
+        val older = launch { repository.refresh(TEST_ACCOUNT) }
+        runCurrent()
+        mail.onListed = { throw IOException("connection lost") }
+        assertTrue(runCatching { repository.refresh(TEST_ACCOUNT) }.isFailure)
+
+        gate.complete(Unit)
+        older.join()
+
+        assertEquals(setOf("1", "2"), inboxDao.rows.keys)
     }
 
     /** Runs a hook around the queue reads and deletes, to interleave a send with the end of a fetch. */

@@ -39,6 +39,22 @@ class MailServiceStoreTest {
     }
 
     @Test
+    fun `fetchInbox reports the inbox open before it downloads the list`() = runBlocking {
+        val factory = RecordingStoreFactory { store ->
+            store.script(INBOX).messageCount = 1
+            store.script(INBOX).inboxUids = listOf("3")
+        }
+        val progress = mutableListOf<Pair<Int, Int>>()
+
+        MailService(FakeSocketFactory, factory).fetchInbox(TEST_ACCOUNT) {
+            val inbox = factory.stores.single().script(INBOX)
+            progress += inbox.openCalls.get() to inbox.fetchedUids.size
+        }
+
+        assertEquals(listOf(1 to 0), progress)
+    }
+
+    @Test
     fun `reuses one store across operations on the same account`() = runBlocking {
         val factory = RecordingStoreFactory()
         val service = MailService(FakeSocketFactory, factory)

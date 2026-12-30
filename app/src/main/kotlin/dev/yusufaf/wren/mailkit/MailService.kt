@@ -54,7 +54,11 @@ interface MailOperations {
     /** Throws MessagingException (or IOException) when settings are wrong. */
     suspend fun checkSettings(account: Account)
     suspend fun releaseConnections()
-    suspend fun fetchInbox(account: Account, limit: Int = 50): List<Envelope>
+    /**
+     * Newest first. Calls [onOpened] once the server has opened the inbox, which
+     * is when the list is taken: connecting can take long before that.
+     */
+    suspend fun fetchInbox(account: Account, limit: Int = 50, onOpened: () -> Unit = {}): List<Envelope>
     /** Newest first. Matches [query] against subject, sender and recipients across the whole inbox. */
     suspend fun searchInbox(account: Account, query: String, limit: Int = 50): List<Envelope>
     /** Throws [MessageNotFoundException] when the server returns nothing for [uid]. */
@@ -121,10 +125,11 @@ class MailService(
         }
     }
 
-    // No default here: an override can't redeclare one, it inherits
-    // MailOperations' default (50, matching INBOX_WINDOW below).
-    override suspend fun fetchInbox(account: Account, limit: Int): List<Envelope> {
+    // No defaults here: an override can't redeclare them, it inherits
+    // MailOperations' (a limit of 50, matching INBOX_WINDOW below).
+    override suspend fun fetchInbox(account: Account, limit: Int, onOpened: () -> Unit): List<Envelope> {
         return withInbox(account, OpenMode.READ_ONLY) { folder ->
+            onOpened()
             val count = folder.messageCount
             if (count == 0) return@withInbox emptyList()
 

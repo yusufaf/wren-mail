@@ -9,6 +9,7 @@ import dev.yusufaf.wren.mailkit.isConnectionLevel
 import dev.yusufaf.wren.mailkit.isLoginRejection
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -72,11 +73,22 @@ class MailRepository(
     // longer in the queue.
     private class InboxFetch(val account: Account) {
         val accepted = CopyOnWriteArrayList<PendingOp>()
+
+        // Set from lastFetchNumber when the server opens the inbox.
+        var number = 0L
     }
 
     // One entry per fetch in flight: a refresh, the sync worker and the refetch
     // after parking an op can overlap.
     private val inboxFetches = ConcurrentHashMap.newKeySet<InboxFetch>()
+
+    // Numbers inbox fetches from 1, in the order the server opened the inbox for them.
+    // Not the order they started: one can wait on a slow connection meanwhile.
+    private val lastFetchNumber = AtomicLong()
+
+    // The number of the fetch the cached inbox came from, or 0 when none has been
+    // written for this mailbox. Guarded by mailboxLock.
+    private var writtenFetchNumber = 0L
 
     private class PendingArchive(val opId: Long, val timer: Job)
 
@@ -136,6 +148,7 @@ class MailRepository(
         pendingArchives.clear()
         flushMutex = Mutex()
         refetchOwed = false
+        writtenFetchNumber = 0L
         clearSearch()
         pendingOpDao.clear()
         inboxDao.clear()
@@ -160,7 +173,8 @@ class MailRepository(
      * doesn't visibly revert. A failed flush leaves its ops queued for the next
      * sync and doesn't stop the fetch, unless the server rejected the login:
      * the fetch would log in with the same credentials, and each failed attempt
-     * counts toward a provider lockout. Throws when the inbox fetch fails or
+     * counts toward a provider lockout. A list older than one already written
+     * by an overlapping fetch is dropped. Throws when the inbox fetch fails or
      * the login was rejected. Does nothing if [account] is no longer the saved
      * mailbox.
      */
@@ -185,12 +199,14 @@ class MailRepository(
         inboxFetches.add(fetch)
         try {
             val fetched = try {
-                mailService.fetchInbox(account)
+                mailService.fetchInbox(account) { fetch.number = lastFetchNumber.incrementAndGet() }
             } catch (e: Throwable) {
                 if (owed) refetchOwed = true
                 throw e
             }
             ifCurrent(account) {
+                // A fetch that opened the inbox later already wrote its list, which is newer than this one.
+                if (fetch.number < writtenFetchNumber) return@ifCurrent
                 // Read after the fetch, so an op queued while it ran is still applied,
                 // and before fetch.accepted, so one sent meanwhile is in at least one.
                 val queued = pendingOpDao.due(now())
@@ -200,6 +216,8 @@ class MailRepository(
                         CachedEnvelope(e.uid, e.sender, e.subject, e.date, e.unread, e.flagged, index)
                     },
                 )
+                // Only once written, so a newer fetch that fails doesn't block this one.
+                writtenFetchNumber = fetch.number
             }
         } finally {
             inboxFetches.remove(fetch)
