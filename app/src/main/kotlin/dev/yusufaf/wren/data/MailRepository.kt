@@ -71,15 +71,19 @@ class MailRepository(
     // The changes the server accepted for [account]'s mailbox while one inbox
     // fetch runs, in order. Its list may be older than they are, and they are no
     // longer in the queue.
-    private class InboxFetch(val account: Account, val number: Long) {
+    private class InboxFetch(val account: Account) {
         val accepted = CopyOnWriteArrayList<PendingOp>()
+
+        // Set from lastFetchNumber when the server opens the inbox.
+        var number = 0L
     }
 
     // One entry per fetch in flight: a refresh, the sync worker and the refetch
     // after parking an op can overlap.
     private val inboxFetches = ConcurrentHashMap.newKeySet<InboxFetch>()
 
-    // Numbers inbox fetches in the order they start, from 1.
+    // Numbers inbox fetches from 1, in the order the server opened the inbox for them.
+    // Not the order they started: one can wait on a slow connection meanwhile.
     private val lastFetchNumber = AtomicLong()
 
     // The number of the fetch the cached inbox came from, or 0 when none has been
@@ -191,17 +195,17 @@ class MailRepository(
         // Cleared before the fetch, so an op parked while it runs still gets its own.
         val owed = refetchOwed
         refetchOwed = false
-        val fetch = InboxFetch(account, lastFetchNumber.incrementAndGet())
+        val fetch = InboxFetch(account)
         inboxFetches.add(fetch)
         try {
             val fetched = try {
-                mailService.fetchInbox(account)
+                mailService.fetchInbox(account) { fetch.number = lastFetchNumber.incrementAndGet() }
             } catch (e: Throwable) {
                 if (owed) refetchOwed = true
                 throw e
             }
             ifCurrent(account) {
-                // A fetch that started later already wrote its list, which is newer than this one.
+                // A fetch that opened the inbox later already wrote its list, which is newer than this one.
                 if (fetch.number < writtenFetchNumber) return@ifCurrent
                 // Read after the fetch, so an op queued while it ran is still applied,
                 // and before fetch.accepted, so one sent meanwhile is in at least one.

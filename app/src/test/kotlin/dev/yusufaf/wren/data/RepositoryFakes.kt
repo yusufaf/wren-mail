@@ -114,17 +114,25 @@ internal class FakeMailOperations : MailOperations {
     var inbox: List<Envelope> = emptyList()
     var fetchFailure: Throwable? = null
     var fetchCalls = 0
+
+    /** Runs before the fetch opens the inbox, like a slow connection. */
     var onFetch: suspend (Account) -> Unit = {}
+
+    /** Runs once the fetch has its list, like a slow download. */
+    var onListed: suspend () -> Unit = {}
     var onSearch: suspend (String) -> List<Envelope> = { emptyList() }
 
     override suspend fun checkSettings(account: Account) = Unit
     override suspend fun releaseConnections() = Unit
 
-    override suspend fun fetchInbox(account: Account, limit: Int): List<Envelope> {
+    override suspend fun fetchInbox(account: Account, limit: Int, onOpened: () -> Unit): List<Envelope> {
         fetchCalls++
         onFetch(account)
         fetchFailure?.let { throw it }
-        return inbox
+        onOpened()
+        val listed = inbox
+        onListed()
+        return listed
     }
 
     override suspend fun searchInbox(account: Account, query: String, limit: Int): List<Envelope> =

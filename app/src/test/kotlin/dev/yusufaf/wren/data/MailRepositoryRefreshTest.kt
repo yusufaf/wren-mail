@@ -201,29 +201,47 @@ class MailRepositoryRefreshTest {
     }
 
     @Test
-    fun `an older fetch that finishes last doesn't replace a newer list`() = runTest {
+    fun `an older list that arrives last doesn't replace a newer one`() = runTest {
         val repository = newRepository(inboxDao, pendingOpDao, mail)
-        val olderList = mail.inbox
-        val (olderGate, older) = startRefresh(repository)
-        mail.onFetch = {}
-        mail.inbox = olderList + envelope("3")
+        val gate = CompletableDeferred<Unit>()
+        mail.onListed = { gate.await() }
+        val older = launch { repository.refresh(TEST_ACCOUNT) }
+        runCurrent()
+        mail.onListed = {}
+        mail.inbox += envelope("3")
         repository.refresh(TEST_ACCOUNT)
 
-        mail.inbox = olderList
-        olderGate.complete(Unit)
+        gate.complete(Unit)
         older.join()
 
         assertEquals(setOf("1", "2", "3"), inboxDao.rows.keys)
     }
 
     @Test
-    fun `an older fetch is still written when the newer one fails`() = runTest {
+    fun `a fetch that started first but opened the inbox last is written`() = runTest {
         val repository = newRepository(inboxDao, pendingOpDao, mail)
-        val (olderGate, older) = startRefresh(repository)
-        mail.onFetch = { throw IOException("offline") }
+        val (gate, slowToConnect) = startRefresh(repository)
+        mail.onFetch = {}
+        repository.refresh(TEST_ACCOUNT)
+
+        mail.inbox += envelope("3")
+        gate.complete(Unit)
+        slowToConnect.join()
+
+        assertEquals(setOf("1", "2", "3"), inboxDao.rows.keys)
+    }
+
+    @Test
+    fun `an older list is still written when the newer fetch fails`() = runTest {
+        val repository = newRepository(inboxDao, pendingOpDao, mail)
+        val gate = CompletableDeferred<Unit>()
+        mail.onListed = { gate.await() }
+        val older = launch { repository.refresh(TEST_ACCOUNT) }
+        runCurrent()
+        mail.onListed = { throw IOException("connection lost") }
         assertTrue(runCatching { repository.refresh(TEST_ACCOUNT) }.isFailure)
 
-        olderGate.complete(Unit)
+        gate.complete(Unit)
         older.join()
 
         assertEquals(setOf("1", "2"), inboxDao.rows.keys)
