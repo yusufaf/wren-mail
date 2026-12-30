@@ -172,7 +172,7 @@ fun WrenApp(accountStore: AccountStore, repository: MailRepository, trustExcepti
     fun refreshInbox(force: Boolean = true) {
         val current = account ?: return
         // A refresh for another mailbox may be stuck on its old server, so it doesn't block this one.
-        // One for the same mailbox does, since the older fetch could land last; if the settings
+        // One for the same mailbox does, since a second fetch would be redundant; if the settings
         // changed meanwhile, it starts another when it ends.
         if (refreshingFor?.isSameMailbox(current.host, current.username) == true) return
         if (!force && !inboxOutdated && System.currentTimeMillis() - lastRefreshAt < INBOX_STALE_AFTER_MS) {

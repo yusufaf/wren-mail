@@ -179,6 +179,26 @@ class MailRepositoryAccountTest {
     }
 
     @Test
+    fun `another account's newer fetch doesn't block one that outlives two switches`() = runTest {
+        val repository = repositoryWithOldAccount()
+        val gate = CompletableDeferred<Unit>()
+        mail.onFetch = { gate.await() }
+        val refresh = launch { repository.refresh(OLD) }
+        runCurrent()
+
+        repository.saveAccount(store, NEW)
+        mail.onFetch = {}
+        mail.inbox = listOf(envelope("2"))
+        repository.refresh(NEW)
+        repository.saveAccount(store, OLD)
+        mail.inbox = listOf(envelope("1"))
+        gate.complete(Unit)
+        refresh.join()
+
+        assertEquals(setOf("1"), inboxDao.rows.keys)
+    }
+
+    @Test
     fun `calls still holding the old account don't touch the new one`() = runTest {
         val repository = repositoryWithOldAccount()
         repository.saveAccount(store, NEW)

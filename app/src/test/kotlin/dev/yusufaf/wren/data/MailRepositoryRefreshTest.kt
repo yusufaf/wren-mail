@@ -100,11 +100,11 @@ class MailRepositoryRefreshTest {
         val (newerGate, newer) = startRefresh(repository)
 
         repository.delete(TEST_ACCOUNT, "1")
-        newerGate.complete(Unit)
-        newer.join()
-        assertEquals(setOf("2"), inboxDao.rows.keys)
         olderGate.complete(Unit)
         older.join()
+        assertEquals(setOf("2"), inboxDao.rows.keys)
+        newerGate.complete(Unit)
+        newer.join()
 
         assertEquals(setOf("2"), inboxDao.rows.keys)
     }
@@ -148,7 +148,7 @@ class MailRepositoryRefreshTest {
     fun `an action parked while the inbox is fetched isn't applied`() = runTest {
         val repository = newRepository(inboxDao, pendingOpDao, mail)
         val (gate, refresh) = startRefresh(repository)
-        mail.onFetch = {}
+        mail.onFetch = { throw IOException("offline") }
         mail.failures["1"] = MessagingException("NO [CANNOT] Mailbox is read-only", true)
 
         repository.delete(TEST_ACCOUNT, "1")
@@ -198,6 +198,35 @@ class MailRepositoryRefreshTest {
 
         assertTrue(pendingOpDao.ops.isEmpty())
         assertEquals(setOf("2"), inboxDao.rows.keys)
+    }
+
+    @Test
+    fun `an older fetch that finishes last doesn't replace a newer list`() = runTest {
+        val repository = newRepository(inboxDao, pendingOpDao, mail)
+        val olderList = mail.inbox
+        val (olderGate, older) = startRefresh(repository)
+        mail.onFetch = {}
+        mail.inbox = olderList + envelope("3")
+        repository.refresh(TEST_ACCOUNT)
+
+        mail.inbox = olderList
+        olderGate.complete(Unit)
+        older.join()
+
+        assertEquals(setOf("1", "2", "3"), inboxDao.rows.keys)
+    }
+
+    @Test
+    fun `an older fetch is still written when the newer one fails`() = runTest {
+        val repository = newRepository(inboxDao, pendingOpDao, mail)
+        val (olderGate, older) = startRefresh(repository)
+        mail.onFetch = { throw IOException("offline") }
+        assertTrue(runCatching { repository.refresh(TEST_ACCOUNT) }.isFailure)
+
+        olderGate.complete(Unit)
+        older.join()
+
+        assertEquals(setOf("1", "2"), inboxDao.rows.keys)
     }
 
     /** Runs a hook around the queue reads and deletes, to interleave a send with the end of a fetch. */
