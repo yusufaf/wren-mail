@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.0](https://github.com/yusufaf/wren-mail/compare/v0.2.1...v0.3.0) (2026-12-30)
+
+
+### Features
+
+* **archive:** discover the archive folder through IMAP SPECIAL-USE ([#47](https://github.com/yusufaf/wren-mail/issues/47)) ([375acb5](https://github.com/yusufaf/wren-mail/commit/375acb544730369674c9830e42c1c77e406d8f37))
+
+
+### Bug Fixes
+
+* **message:** report a message the server no longer has ([#61](https://github.com/yusufaf/wren-mail/issues/61)) ([4eeeeb3](https://github.com/yusufaf/wren-mail/commit/4eeeeb38f094291bc68d15f7d9e009753587a08b))
+* **sync:** clear queued actions and the cached inbox when the account changes ([#68](https://github.com/yusufaf/wren-mail/issues/68)) ([18c9e04](https://github.com/yusufaf/wren-mail/commit/18c9e04fb8f5c98244a4a254a43ebd145cf2fe38))
+* **sync:** keep actions sent during an inbox refresh applied ([#73](https://github.com/yusufaf/wren-mail/issues/73)) ([1a24769](https://github.com/yusufaf/wren-mail/commit/1a247693a8fab8c1b01b8522ea4f764235320eca))
+* **sync:** keep other queued actions when an archive is undone ([#69](https://github.com/yusufaf/wren-mail/issues/69)) ([dfa3130](https://github.com/yusufaf/wren-mail/commit/dfa3130b697ef631e9e7c2999bf406df3bafa4be))
+* **sync:** keep the newer inbox when two fetches overlap ([#76](https://github.com/yusufaf/wren-mail/issues/76)) ([4f97ea6](https://github.com/yusufaf/wren-mail/commit/4f97ea6a0781191894982d6199a2baad0e3a92fe))
+* **sync:** park and surface an action the server keeps rejecting ([#62](https://github.com/yusufaf/wren-mail/issues/62)) ([401c1cd](https://github.com/yusufaf/wren-mail/commit/401c1cd01d52f81ab74a86493603ef9cb34ee38d))
+
 ## [0.2.1](https://github.com/yusufaf/wren-mail/compare/v0.2.0...v0.2.1) (2026-12-22)
 
 
